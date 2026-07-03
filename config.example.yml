@@ -9,6 +9,7 @@ openai:
 
 searxng:
   prefer_searxng: true
+  startup_timeout_secs: 30
   max_search_results: 10
   max_searches: 10
 
