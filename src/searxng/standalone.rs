@@ -23,7 +23,7 @@ pub async fn run_standalone(
     println!();
     println!("SearXNG is running.");
     println!("  Web UI:  {url}");
-    println!("  Search:  {url}/search?format=json");
+    println!("  Search:  {url}/search?format={}", search.searxng.format.as_str());
     println!();
     println!("Press Esc or Ctrl+C to stop.");
 

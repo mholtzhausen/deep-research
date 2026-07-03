@@ -205,10 +205,6 @@ impl SearchProvider for SerperSearch {
     }
 }
 
-fn default_limit() -> usize {
-    5
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("web search failed: {0}")]
 pub struct WebSearchToolError(String);
@@ -216,19 +212,26 @@ pub struct WebSearchToolError(String);
 #[derive(Clone)]
 pub struct WebSearchTool {
     provider: std::sync::Arc<dyn SearchProvider>,
+    /// Both the default and the hard cap for results per query, sourced from
+    /// `search.<provider>.max_search_results`.
+    max_results: usize,
 }
 
 impl WebSearchTool {
-    pub fn new(provider: std::sync::Arc<dyn SearchProvider>) -> Self {
-        Self { provider }
+    pub fn new(provider: std::sync::Arc<dyn SearchProvider>, max_results: usize) -> Self {
+        Self {
+            provider,
+            max_results: max_results.max(1),
+        }
     }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct WebSearchArgs {
     pub query: String,
-    #[serde(default = "default_limit")]
-    pub limit: usize,
+    /// When omitted, defaults to the provider's configured `max_search_results`.
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,6 +249,7 @@ impl Tool for WebSearchTool {
     type Output = WebSearchOutput;
 
     async fn definition(&self, _prompt: String) -> ToolDefinition {
+        let max = self.max_results;
         ToolDefinition {
             name: Self::NAME.to_string(),
             description: "Search the web for current information on a topic.".to_string(),
@@ -258,9 +262,11 @@ impl Tool for WebSearchTool {
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "Maximum number of results (default 5, max 10)",
+                        "description": format!(
+                            "Maximum number of results (default and max {max})"
+                        ),
                         "minimum": 1,
-                        "maximum": 10
+                        "maximum": max
                     }
                 },
                 "required": ["query"]
@@ -269,7 +275,7 @@ impl Tool for WebSearchTool {
     }
 
     async fn call(&self, args: Self::Args) -> std::result::Result<Self::Output, Self::Error> {
-        let limit = args.limit.clamp(1, 10);
+        let limit = args.limit.unwrap_or(self.max_results).clamp(1, self.max_results);
         let response = self
             .provider
             .search(&args.query, limit)

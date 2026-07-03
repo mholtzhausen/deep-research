@@ -52,6 +52,8 @@ pub struct SearxngProviderSection {
     pub max_search_results: usize,
     #[serde(default = "default_max_searches")]
     pub max_searches: usize,
+    #[serde(default = "default_searxng_format")]
+    pub format: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +169,7 @@ impl Default for SearxngProviderSection {
             startup_timeout_secs: default_searxng_startup_timeout_secs(),
             max_search_results: default_max_search_results(),
             max_searches: default_max_searches(),
+            format: default_searxng_format(),
         }
     }
 }
@@ -280,6 +283,10 @@ fn default_search_providers() -> Vec<String> {
 
 fn default_searxng_startup_timeout_secs() -> u64 {
     30
+}
+
+fn default_searxng_format() -> String {
+    "json".to_string()
 }
 
 fn default_max_search_results() -> usize {

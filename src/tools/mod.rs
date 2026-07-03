@@ -40,6 +40,8 @@ pub async fn build_toolset(
         inner
     };
 
+    let (max_search_results, _) = config.search.limits_for_label(provider_label);
+
     let content_cache = if config.content_cache.enabled {
         Some(Arc::new(ContentCache::open_at_config_dir(&config.config_dir())?))
     } else {
@@ -55,7 +57,7 @@ pub async fn build_toolset(
 
     Ok((
         ToolSet::builder()
-            .static_tool(WebSearchTool::new(search))
+            .static_tool(WebSearchTool::new(search, max_search_results))
             .static_tool(FetchUrlTool::new(
                 config.fetch_timeout,
                 config.fetch_max_bytes,
@@ -119,12 +121,13 @@ async fn try_searxng(config: &Config, verbose: bool) -> Result<Option<ResolvedPr
             Ok(endpoint) => {
                 if verbose {
                     eprintln!(
-                        "Using remote SearXNG at {}/search?format=json",
-                        endpoint.base_url
+                        "Using remote SearXNG at {}/search?format={}",
+                        endpoint.base_url,
+                        searxng.format.as_str()
                     );
                 }
                 return Ok(Some((
-                    build_searxng_provider(&endpoint, searxng.max_search_results),
+                    build_searxng_provider(&endpoint, searxng),
                     "searxng",
                     None,
                 )));
@@ -142,7 +145,7 @@ async fn try_searxng(config: &Config, verbose: bool) -> Result<Option<ResolvedPr
         try_start_docker_session(&config.config_dir(), searxng, verbose).await?
     {
         return Ok(Some((
-            build_searxng_provider(&session.endpoint, searxng.max_search_results),
+            build_searxng_provider(&session.endpoint, searxng),
             "searxng",
             Some(session),
         )));

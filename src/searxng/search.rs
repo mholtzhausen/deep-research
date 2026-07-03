@@ -1,6 +1,8 @@
+use crate::config::SearxngResponseFormat;
 use crate::error::{AgentError, Result};
 use crate::tools::{SearchHit, SearchProvider, SearchResponse};
 use async_trait::async_trait;
+use scraper::{Html, Selector};
 use serde::Deserialize;
 
 /// Search query parameters derived from the deployed SearXNG `settings.yml`.
@@ -81,15 +83,22 @@ pub struct SearxngSearch {
     client: reqwest::Client,
     params: SearxngQueryParams,
     max_results: usize,
+    format: SearxngResponseFormat,
 }
 
 impl SearxngSearch {
-    pub fn new(base_url: String, params: SearxngQueryParams, max_results: usize) -> Self {
+    pub fn new(
+        base_url: String,
+        params: SearxngQueryParams,
+        max_results: usize,
+        format: SearxngResponseFormat,
+    ) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             client: reqwest::Client::new(),
             params,
             max_results: max_results.max(1),
+            format,
         }
     }
 }
@@ -106,11 +115,67 @@ struct SearxngResult {
     content: Option<String>,
 }
 
+fn hits_from_json(response: SearxngResponse, limit: usize) -> Vec<SearchHit> {
+    response
+        .results
+        .unwrap_or_default()
+        .into_iter()
+        .take(limit)
+        .map(|result| SearchHit {
+            title: result.title.unwrap_or_default(),
+            url: result.url.unwrap_or_default(),
+            snippet: result.content.unwrap_or_default(),
+        })
+        .filter(|hit| !hit.url.is_empty())
+        .collect()
+}
+
+fn hits_from_html(body: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    let document = Html::parse_document(body);
+    let article_sel = Selector::parse("article.result")
+        .map_err(|e| AgentError::Search(format!("invalid searxng html selector: {e}")))?;
+    let title_sel = Selector::parse("h3 a")
+        .map_err(|e| AgentError::Search(format!("invalid searxng html selector: {e}")))?;
+    let content_sel = Selector::parse("p.content")
+        .map_err(|e| AgentError::Search(format!("invalid searxng html selector: {e}")))?;
+
+    let mut hits = Vec::new();
+    for article in document.select(&article_sel) {
+        let Some(link) = article.select(&title_sel).next() else {
+            continue;
+        };
+        let url = link.value().attr("href").unwrap_or_default().trim();
+        if url.is_empty() {
+            continue;
+        }
+
+        let title = link.text().collect::<Vec<_>>().join("").trim().to_string();
+        let snippet = article
+            .select(&content_sel)
+            .next()
+            .map(|node| node.text().collect::<Vec<_>>().join("").trim().to_string())
+            .unwrap_or_default();
+
+        hits.push(SearchHit {
+            title,
+            url: url.to_string(),
+            snippet,
+        });
+
+        if hits.len() >= limit {
+            break;
+        }
+    }
+
+    Ok(hits)
+}
+
 #[async_trait]
 impl SearchProvider for SearxngSearch {
     async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse> {
         let limit = limit.clamp(1, self.max_results);
         let url = format!("{}/search", self.base_url);
+        let format = self.format.as_str();
 
         let response = self
             .client
@@ -121,27 +186,23 @@ impl SearchProvider for SearxngSearch {
                 ("time_range", ""),
                 ("safesearch", &self.params.safesearch.to_string()),
                 ("categories", self.params.categories.as_str()),
-                ("format", "json"),
+                ("format", format),
             ])
             .send()
             .await?
             .error_for_status()
-            .map_err(|e| AgentError::Search(e.to_string()))?
-            .json::<SearxngResponse>()
-            .await?;
+            .map_err(|e| AgentError::Search(e.to_string()))?;
 
-        let hits = response
-            .results
-            .unwrap_or_default()
-            .into_iter()
-            .take(limit)
-            .map(|result| SearchHit {
-                title: result.title.unwrap_or_default(),
-                url: result.url.unwrap_or_default(),
-                snippet: result.content.unwrap_or_default(),
-            })
-            .filter(|hit| !hit.url.is_empty())
-            .collect();
+        let hits = match self.format {
+            SearxngResponseFormat::Json => {
+                let body = response.json::<SearxngResponse>().await?;
+                hits_from_json(body, limit)
+            }
+            SearxngResponseFormat::Html => {
+                let body = response.text().await?;
+                hits_from_html(&body, limit)?
+            }
+        };
 
         Ok(SearchResponse {
             hits,
@@ -167,9 +228,34 @@ mod tests {
         }"#;
 
         let parsed: SearxngResponse = serde_json::from_str(json).unwrap();
-        let result = parsed.results.unwrap().pop().unwrap();
-        assert_eq!(result.title.as_deref(), Some("Example"));
-        assert_eq!(result.url.as_deref(), Some("https://example.com"));
+        let hits = hits_from_json(parsed, 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Example");
+        assert_eq!(hits[0].url, "https://example.com");
+        assert_eq!(hits[0].snippet, "An example site");
+    }
+
+    #[test]
+    fn parses_searxng_html_response() {
+        let html = r#"<!DOCTYPE html>
+<html><body>
+<div id="results">
+<article class="result result-default">
+  <h3><a href="https://example.com">Example</a></h3>
+  <p class="content">An example site</p>
+</article>
+<article class="result result-default">
+  <h3><a href="https://example.org">Other</a></h3>
+  <p class="content">Another site</p>
+</article>
+</div>
+</body></html>"#;
+
+        let hits = hits_from_html(html, 1).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Example");
+        assert_eq!(hits[0].url, "https://example.com");
+        assert_eq!(hits[0].snippet, "An example site");
     }
 
     #[test]

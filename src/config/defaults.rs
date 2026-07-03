@@ -15,6 +15,7 @@ search:
     startup_timeout_secs: 30
     max_search_results: 10
     max_searches: 10
+    format: json
   brave:
     api_key: ""
     max_search_results: 10

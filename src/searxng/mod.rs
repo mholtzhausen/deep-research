@@ -256,8 +256,9 @@ pub async fn try_start_docker_session(
         Ok(session) => {
             if verbose {
                 eprintln!(
-                    "SearXNG search API: {}/search?format=json",
-                    session.endpoint.base_url
+                    "SearXNG search API: {}/search?format={}",
+                    session.endpoint.base_url,
+                    searxng.format.as_str()
                 );
             }
             Ok(Some(session))
@@ -277,11 +278,12 @@ pub async fn try_start_docker_session(
 
 pub fn build_searxng_provider(
     endpoint: &SearxngEndpoint,
-    max_search_results: usize,
+    searxng: &SearxngProviderConfig,
 ) -> Arc<dyn crate::tools::SearchProvider> {
     Arc::new(SearxngSearch::new(
         endpoint.base_url.clone(),
         endpoint.query_params.clone(),
-        max_search_results,
+        searxng.max_search_results,
+        searxng.format,
     ))
 }

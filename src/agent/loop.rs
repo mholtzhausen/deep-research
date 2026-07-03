@@ -469,9 +469,10 @@ mod tests {
             text_response("synthesized answer"),
         ]);
         let toolset = ToolSet::builder()
-            .static_tool(crate::tools::WebSearchTool::new(std::sync::Arc::new(
-                StubSearch,
-            )))
+            .static_tool(crate::tools::WebSearchTool::new(
+                std::sync::Arc::new(StubSearch),
+                10,
+            ))
             .build();
         let mut agent = ResearchAgent::new(model, toolset, 5);
 
@@ -490,9 +491,10 @@ mod tests {
             text_response("budget exhausted synthesis"),
         ]);
         let toolset = ToolSet::builder()
-            .static_tool(crate::tools::WebSearchTool::new(std::sync::Arc::new(
-                StubSearch,
-            )))
+            .static_tool(crate::tools::WebSearchTool::new(
+                std::sync::Arc::new(StubSearch),
+                10,
+            ))
             .build();
         let mut agent = ResearchAgent::new(model, toolset, 1);
 
@@ -530,11 +532,12 @@ mod tests {
         let model = MockModel::new(vec![two_searches, text_response("done")]);
         let counter = std::sync::Arc::new(AtomicUsize::new(0));
         let toolset = ToolSet::builder()
-            .static_tool(crate::tools::WebSearchTool::new(std::sync::Arc::new(
-                CountingSearch {
+            .static_tool(crate::tools::WebSearchTool::new(
+                std::sync::Arc::new(CountingSearch {
                     calls: std::sync::Arc::clone(&counter),
-                },
-            )))
+                }),
+                10,
+            ))
             .build();
 
         let mut agent = ResearchAgent::new(model, toolset, 20);

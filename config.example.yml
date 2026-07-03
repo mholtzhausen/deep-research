@@ -13,10 +13,11 @@ search:
     - searxng
     - serp
   searxng:
-    host: "" # optional — use a remote instance instead of starting Docker locally
+    # host: "" # optional — use a remote instance instead of starting Docker locally
     startup_timeout_secs: 30
     max_search_results: 10
     max_searches: 10
+    format: json # json | html
   brave:
     api_key: ""
     max_search_results: 10

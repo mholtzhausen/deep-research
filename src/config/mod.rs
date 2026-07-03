@@ -59,12 +59,38 @@ pub fn search_provider_display_name(id: &str) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearxngResponseFormat {
+    Json,
+    Html,
+}
+
+impl SearxngResponseFormat {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "json" => Ok(Self::Json),
+            "html" => Ok(Self::Html),
+            other => Err(AgentError::Config(format!(
+                "invalid `search.searxng.format` `{other}`; expected `json` or `html`"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Html => "html",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SearxngProviderConfig {
     pub host: Option<String>,
     pub startup_timeout_secs: u64,
     pub max_search_results: usize,
     pub max_searches: usize,
+    pub format: SearxngResponseFormat,
 }
 
 #[derive(Debug, Clone)]
@@ -273,6 +299,7 @@ fn validate_search(search: &file::SearchSection, config_path: &Path) -> Result<S
             startup_timeout_secs: search.searxng.startup_timeout_secs,
             max_search_results: search.searxng.max_search_results,
             max_searches: search.searxng.max_searches,
+            format: SearxngResponseFormat::parse(&search.searxng.format)?,
         },
         brave: ApiProviderConfig {
             api_key: non_empty_option(&search.brave.api_key),
@@ -646,6 +673,48 @@ cache:
 
         let err = Config::load_from(&path).unwrap_err().to_string();
         assert!(err.contains("max_ttl_secs"));
+    }
+
+    #[test]
+    fn rejects_invalid_searxng_format() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - searxng
+  searxng:
+    format: xml
+"#,
+        )
+        .unwrap();
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("search.searxng.format"));
+    }
+
+    #[test]
+    fn defaults_searxng_format_to_json() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - searxng
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.search.searxng.format, SearxngResponseFormat::Json);
     }
 
     #[test]
