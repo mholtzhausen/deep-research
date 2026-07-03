@@ -1,0 +1,1 @@
+Tool budget limit reached: {dropped} pending tool call(s) were not executed.

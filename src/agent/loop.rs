@@ -1,5 +1,6 @@
 use crate::agent::budget::{calls_to_execute, remaining, should_soft_warn};
 use crate::agent::progress::{Progress, ProgressSink};
+use crate::agent::prompts::AgentPrompts;
 use crate::error::{AgentError, Result};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rig::completion::{
@@ -8,11 +9,6 @@ use rig::completion::{
 use rig::message::{AssistantContent, ToolCall, ToolChoice};
 use rig::tool::{ToolSet, ToolSetError};
 use std::sync::Arc;
-
-const DEFAULT_PREAMBLE: &str = "\
-You are a deep research assistant. Use web_search to discover relevant sources and \
-fetch_url to read page content in depth. Synthesize findings into a clear, well-structured \
-answer with source URLs cited inline.";
 
 enum LoopState {
     Thinking,
@@ -34,7 +30,7 @@ pub struct ResearchAgent<M> {
     max_url_reads: usize,
     url_reads_used: usize,
     history: Vec<Message>,
-    preamble: String,
+    prompts: AgentPrompts,
     soft_warn_sent: bool,
     progress: Progress,
 }
@@ -44,10 +40,25 @@ where
     M: CompletionModel,
 {
     pub fn new(model: M, toolset: ToolSet, max_tool_calls: usize) -> Self {
-        Self::with_verbose(model, toolset, max_tool_calls, true)
+        Self::with_prompts(model, toolset, max_tool_calls, AgentPrompts::bundled())
     }
 
-    pub fn with_verbose(model: M, toolset: ToolSet, max_tool_calls: usize, verbose: bool) -> Self {
+    pub fn with_prompts(
+        model: M,
+        toolset: ToolSet,
+        max_tool_calls: usize,
+        prompts: AgentPrompts,
+    ) -> Self {
+        Self::with_verbose(model, toolset, max_tool_calls, true, prompts)
+    }
+
+    pub fn with_verbose(
+        model: M,
+        toolset: ToolSet,
+        max_tool_calls: usize,
+        verbose: bool,
+        prompts: AgentPrompts,
+    ) -> Self {
         Self {
             model,
             toolset: Arc::new(toolset),
@@ -58,7 +69,7 @@ where
             max_url_reads: usize::MAX,
             url_reads_used: 0,
             history: Vec::new(),
-            preamble: DEFAULT_PREAMBLE.to_string(),
+            prompts,
             soft_warn_sent: false,
             progress: Progress::new(verbose),
         }
@@ -109,9 +120,8 @@ where
         }
 
         if should_soft_warn(budget_remaining, self.max_tool_calls) && !self.soft_warn_sent {
-            self.history.push(Message::system(format!(
-                "{budget_remaining} tool calls remaining — begin wrapping up research soon."
-            )));
+            self.history
+                .push(Message::system(self.prompts.budget_warning(budget_remaining)));
             self.progress.budget_warning(budget_remaining);
             self.soft_warn_sent = true;
         }
@@ -151,21 +161,13 @@ where
                 WEB_SEARCH_TOOL if self.searches_used >= self.max_searches => {
                     limit_messages.push(limit_reached_message(
                         call,
-                        &format!(
-                            "search limit reached ({} search(es) used); do not issue more \
-                             web_search calls — synthesize from the findings gathered so far.",
-                            self.max_searches
-                        ),
+                        &self.prompts.search_limit_reached(self.max_searches),
                     ));
                 }
                 FETCH_URL_TOOL if self.url_reads_used >= self.max_url_reads => {
                     limit_messages.push(limit_reached_message(
                         call,
-                        &format!(
-                            "URL read limit reached ({} read(s) used); do not fetch more URLs — \
-                             synthesize from the content gathered so far.",
-                            self.max_url_reads
-                        ),
+                        &self.prompts.url_read_limit_reached(self.max_url_reads),
                     ));
                 }
                 WEB_SEARCH_TOOL => {
@@ -189,19 +191,16 @@ where
         self.history.extend(result_messages);
 
         if dropped > 0 {
-            self.history.push(Message::system(format!(
-                "Tool budget limit reached: {dropped} pending tool call(s) were not executed."
-            )));
+            self.history
+                .push(Message::system(self.prompts.tool_budget_dropped(dropped)));
             return Ok(LoopState::Synthesizing);
         }
 
         // Every requested call was blocked by a per-type limit — stop tool use so the loop
         // cannot spin forever issuing calls that will never run.
         if to_run.is_empty() {
-            self.history.push(Message::system(
-                "All requested tools are over their configured limits. \
-                 Synthesize the final answer now.",
-            ));
+            self.history
+                .push(Message::system(self.prompts.tool_limits_exhausted()));
             return Ok(LoopState::Synthesizing);
         }
 
@@ -211,9 +210,8 @@ where
     async fn synthesizing(&mut self) -> Result<LoopState> {
         self.progress.synthesizing();
 
-        self.history.push(Message::user(
-            "Tool budget exhausted. Synthesize the best answer from the research gathered so far.",
-        ));
+        self.history
+            .push(Message::user(self.prompts.synthesize()));
 
         let response = self.call_model(false).await?;
         let parsed = parse_response(response);
@@ -255,7 +253,7 @@ where
         let request = self
             .model
             .completion_request(prompt)
-            .preamble(self.preamble.clone())
+            .preamble(self.prompts.preamble().to_string())
             .messages(prior_history)
             .tools(tool_defs)
             .tool_choice(tool_choice)

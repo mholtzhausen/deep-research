@@ -56,6 +56,22 @@ cp config.example.yml ~/.config/deep-research/config.yml
 
 `max_searches` and `max_url_reads` are enforced per run inside the agent loop: once the cap is reached the corresponding tool calls are rejected with a note back to the model so it synthesizes from what it already has. `max_searches` is taken from whichever provider is active for the run. These caps are independent of the shared `agent.max_tool_calls` budget.
 
+### Agent prompts
+
+System and loop prompts live as plain-text files under `assets/prompts/` in the repository. On first run, deep-research copies any missing files into `{config_dir}/prompts/` (alongside `config.yml`). Edit the files in that directory to customize agent behavior without recompiling.
+
+| File | Purpose |
+|---|---|
+| `preamble.txt` | Main system prompt sent with every model call |
+| `budget_warning.txt` | Injected when ~20% of tool budget remains (`{remaining}`) |
+| `tool_budget_dropped.txt` | When pending tool calls are skipped (`{dropped}`) |
+| `tool_limits_exhausted.txt` | When all requested tools hit per-type limits |
+| `synthesize.txt` | User message forcing final synthesis |
+| `search_limit_reached.txt` | Tool result when `max_searches` is hit (`{max_searches}`) |
+| `url_read_limit_reached.txt` | Tool result when `max_url_reads` is hit (`{max_url_reads}`) |
+
+To reset a prompt to the shipped default, delete its file from `{config_dir}/prompts/` and run deep-research again.
+
 Search cache TTL is computed per query from result coverage and freshness keywords, then clamped between min and max. Cache files live under `{config_dir}/cache/search.db` (alongside `config.yml`).
 
 When `searxng` appears in `search.providers`, deep-research tries it first (in list order). If `search.searxng.host` is set, that remote instance is used and no local Docker container is started. Otherwise it starts a local SearXNG instance via Docker: on first run it creates `{config_dir}/searxng/data/` and `{config_dir}/searxng/config/` owned by your user, copies bundled `settings.yml` into the config directory if missing, and runs a foreground `docker run --rm --user <uid>:<gid>` container mapped to the first available port from `8888`. The container runs for the lifetime of the research session and is stopped automatically when deep-research exits. Use `deep-research search` to start SearXNG alone; if `search.searxng.host` is set, that command prints the host URL and exits. Otherwise it prints the web UI URL and waits for Esc or Ctrl+C. It polls `/healthz` until ready or `search.searxng.startup_timeout_secs` elapses, then tries the next provider in `search.providers`. Search query parameters (`language`, `safesearch`, etc.) for local Docker are read from the deployed SearXNG `settings.yml`; remote hosts use defaults. If no provider in the list is available, the program exits with an error.

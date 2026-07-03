@@ -1,0 +1,1 @@
+search limit reached ({max_searches} search(es) used); do not issue more web_search calls — synthesize from the findings gathered so far.

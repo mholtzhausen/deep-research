@@ -1,3 +1,4 @@
+use crate::agent::AgentPrompts;
 use crate::config::Config;
 use crate::error::{AgentError, Result};
 use crate::searxng::SearxngSession;
@@ -26,8 +27,10 @@ pub async fn build_agent(
         tools::build_toolset(config, searxng_verbose).await?;
 
     let (_, max_searches) = config.search.limits_for_label(search_provider);
+    let prompts = AgentPrompts::load(&config.config_dir())?;
 
-    let mut agent = ResearchAgent::new(model, toolset, config.max_tool_calls);
+    let mut agent =
+        ResearchAgent::with_prompts(model, toolset, config.max_tool_calls, prompts);
     agent.set_tool_limits(max_searches, config.max_url_reads);
 
     Ok((agent, search_provider, searxng_session))

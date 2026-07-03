@@ -1,0 +1,1 @@
+URL read limit reached ({max_url_reads} read(s) used); do not fetch more URLs — synthesize from the content gathered so far.
