@@ -2,11 +2,6 @@
 /target/
 **/*.rs.bk
 
-# Local secrets and overrides
-.env
-.env.*
-!.env.example
-
 # Editor / IDE
 .idea/
 .vscode/

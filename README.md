@@ -12,24 +12,32 @@ A Rust deep-research agent with explicit `max_tool_calls` budgeting, built on [r
 
 ## Setup
 
+On first run, deep-research creates `~/.config/deep-research/config.yml` with defaults if it does not exist. Edit that file with your model endpoint and search API key.
+
+You can also copy the example config:
+
 ```bash
-cp .env.example .env
-# Edit .env with your model endpoint and search API key
+mkdir -p ~/.config/deep-research
+cp config.example.yml ~/.config/deep-research/config.yml
+# Edit ~/.config/deep-research/config.yml
 ```
 
-### Environment variables
+### Configuration file
 
-| Variable | Description | Default |
+| Key | Description | Default |
 |---|---|---|
-| `OPENAI_BASE_URL` | OpenAI-compatible endpoint | `http://localhost:1234/v1` |
-| `OPENAI_API_KEY` | API key (dummy ok for local) | empty |
-| `OPENAI_MODEL` | Model name | **required** |
-| `SEARCH_PROVIDER` | `brave` or `serper` | `serper` |
-| `BRAVE_API_KEY` | Brave Search API key | — |
-| `SERPER_API_KEY` | Serper API key | — |
-| `MAX_TOOL_CALLS` | Hard tool-call budget | `20` |
-| `FETCH_TIMEOUT_SECS` | Per-fetch timeout | `30` |
-| `FETCH_MAX_BYTES` | Max fetch body size | `2000000` |
+| `openai.base_url` | OpenAI-compatible endpoint | `http://localhost:1234/v1` |
+| `openai.api_key` | API key (dummy ok for local) | empty |
+| `openai.model` | Model name | **required** |
+| `search.provider` | `brave`, `serp`, or `serper` | `serp` |
+| `search.brave_api_key` | Brave Search API key | — |
+| `search.serp_api_key` | SerpAPI key | — |
+| `search.serper_api_key` | Serper API key | — |
+| `agent.max_tool_calls` | Hard tool-call budget | `20` |
+| `fetch.timeout_secs` | Per-fetch timeout | `30` |
+| `fetch.max_bytes` | Max fetch body size | `2000000` |
+
+Use `--config /path/to/config.yml` to load a non-default config file.
 
 Works with LM Studio, vLLM, llama.cpp server, Ollama OpenAI shim, and other `/v1/chat/completions` providers.
 
@@ -76,7 +84,7 @@ Unit tests cover budget math, HTML extraction, search response parsing, and loop
 ```rust
 use deep_research::{build_agent, Config};
 
-let config = Config::from_env()?;
+let config = Config::load()?;
 let mut agent = build_agent(&config)?;
 let answer = agent.run("Your question").await?;
 ```

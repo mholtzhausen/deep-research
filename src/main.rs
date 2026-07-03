@@ -25,15 +25,19 @@ struct Args {
   /// Research question to investigate
   question: String,
 
-  /// Override OPENAI_MODEL
+  /// Path to config file (default: ~/.config/deep-research/config.yml)
+  #[arg(long)]
+  config: Option<std::path::PathBuf>,
+
+  /// Override openai.model from config
   #[arg(long)]
   model: Option<String>,
 
-  /// Override MAX_TOOL_CALLS
+  /// Override agent.max_tool_calls from config
   #[arg(long)]
   max_tool_calls: Option<usize>,
 
-  /// Override SEARCH_PROVIDER
+  /// Override search.provider from config
   #[arg(long, value_enum)]
   search_provider: Option<SearchProviderArg>,
 
@@ -49,7 +53,11 @@ async fn main() -> deep_research::Result<()> {
         .init();
 
     let args = Args::parse();
-    let config = Config::from_env()?.with_overrides(
+    let config = match args.config.as_deref() {
+        Some(path) => Config::load_from(path)?,
+        None => Config::load()?,
+    }
+    .with_overrides(
         args.model,
         args.max_tool_calls,
         args.search_provider.map(Into::into),

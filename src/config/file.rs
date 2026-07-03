@@ -1,0 +1,302 @@
+use crate::config::defaults::DEFAULT_CONFIG_TEMPLATE;
+use crate::error::{AgentError, Result};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Deserialize)]
+pub struct FileConfig {
+    #[serde(default)]
+    pub openai: OpenAiSection,
+    #[serde(default)]
+    pub search: SearchSection,
+    #[serde(default)]
+    pub agent: AgentSection,
+    #[serde(default)]
+    pub fetch: FetchSection,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenAiSection {
+    #[serde(default = "default_openai_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchSection {
+    #[serde(default = "default_search_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub brave_api_key: String,
+    #[serde(default)]
+    pub serp_api_key: String,
+    #[serde(default)]
+    pub serper_api_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AgentSection {
+    #[serde(default = "default_max_tool_calls")]
+    pub max_tool_calls: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FetchSection {
+    #[serde(default = "default_fetch_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_fetch_max_bytes")]
+    pub max_bytes: usize,
+}
+
+impl Default for OpenAiSection {
+    fn default() -> Self {
+        Self {
+            base_url: default_openai_base_url(),
+            api_key: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+impl Default for SearchSection {
+    fn default() -> Self {
+        Self {
+            provider: default_search_provider(),
+            brave_api_key: String::new(),
+            serp_api_key: String::new(),
+            serper_api_key: String::new(),
+        }
+    }
+}
+
+impl Default for AgentSection {
+    fn default() -> Self {
+        Self {
+            max_tool_calls: default_max_tool_calls(),
+        }
+    }
+}
+
+impl Default for FetchSection {
+    fn default() -> Self {
+        Self {
+            timeout_secs: default_fetch_timeout_secs(),
+            max_bytes: default_fetch_max_bytes(),
+        }
+    }
+}
+
+impl Default for FileConfig {
+    fn default() -> Self {
+        Self {
+            openai: OpenAiSection::default(),
+            search: SearchSection::default(),
+            agent: AgentSection::default(),
+            fetch: FetchSection::default(),
+        }
+    }
+}
+
+fn default_openai_base_url() -> String {
+    "http://localhost:1234/v1".to_string()
+}
+
+fn default_search_provider() -> String {
+    "serp".to_string()
+}
+
+fn default_max_tool_calls() -> usize {
+    20
+}
+
+fn default_fetch_timeout_secs() -> u64 {
+    30
+}
+
+fn default_fetch_max_bytes() -> usize {
+    2_000_000
+}
+
+pub fn default_config_path() -> Result<PathBuf> {
+    let config_dir = dirs::config_dir().ok_or_else(|| {
+        AgentError::Config("could not resolve user config directory".to_string())
+    })?;
+    Ok(config_dir.join("deep-research").join("config.yml"))
+}
+
+pub fn config_dir_for(path: &Path) -> PathBuf {
+    path.parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn ensure_config_exists(path: &Path) -> Result<()> {
+    if path.is_file() {
+        return Ok(());
+    }
+
+    let dir = config_dir_for(path);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        AgentError::Config(format!(
+            "failed to create config directory `{}`: {e}",
+            dir.display()
+        ))
+    })?;
+
+    std::fs::write(path, DEFAULT_CONFIG_TEMPLATE).map_err(|e| {
+        AgentError::Config(format!(
+            "failed to write default config to `{}`: {e}",
+            path.display()
+        ))
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o600);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+
+    Ok(())
+}
+
+pub fn read_file_config(path: &Path) -> Result<FileConfig> {
+    ensure_config_exists(path)?;
+
+    let contents = std::fs::read_to_string(path).map_err(|e| {
+        AgentError::Config(format!("failed to read config `{}`: {e}", path.display()))
+    })?;
+
+    serde_yaml::from_str(&contents).map_err(|e| {
+        AgentError::Config(format!("failed to parse config `{}`: {e}", path.display()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use tempfile::TempDir;
+
+    fn write_config(dir: &TempDir, contents: &str) -> PathBuf {
+        let path = dir.path().join("config.yml");
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn bootstraps_missing_config() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+
+        ensure_config_exists(&path).unwrap();
+
+        assert!(path.is_file());
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert!(contents.contains("openai:"));
+        assert!(contents.contains("search:"));
+    }
+
+    #[test]
+    fn loads_valid_yaml() {
+        let dir = TempDir::new().unwrap();
+        let path = write_config(
+            &dir,
+            r#"
+openai:
+  base_url: http://example.com/v1
+  api_key: test-key
+  model: test-model
+search:
+  provider: serper
+  serper_api_key: serper-key
+agent:
+  max_tool_calls: 15
+fetch:
+  timeout_secs: 45
+  max_bytes: 1000000
+"#,
+        );
+
+        let config = Config::load_from(&path).unwrap();
+
+        assert_eq!(config.openai_base_url, "http://example.com/v1");
+        assert_eq!(config.openai_api_key, "test-key");
+        assert_eq!(config.openai_model, "test-model");
+        assert_eq!(config.search_provider, crate::config::SearchProviderKind::Serper);
+        assert_eq!(config.serper_api_key.as_deref(), Some("serper-key"));
+        assert_eq!(config.max_tool_calls, 15);
+        assert_eq!(config.fetch_timeout, std::time::Duration::from_secs(45));
+        assert_eq!(config.fetch_max_bytes, 1_000_000);
+    }
+
+    #[test]
+    fn rejects_empty_model() {
+        let dir = TempDir::new().unwrap();
+        let path = write_config(
+            &dir,
+            r#"
+openai:
+  model: ""
+search:
+  provider: serp
+  serp_api_key: key
+"#,
+        );
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("openai.model"));
+        assert!(err.contains(path.display().to_string().as_str()));
+    }
+
+    #[test]
+    fn provider_key_validation() {
+        let dir = TempDir::new().unwrap();
+        let path = write_config(
+            &dir,
+            r#"
+openai:
+  model: test-model
+search:
+  provider: brave
+"#,
+        );
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("brave_api_key"));
+    }
+
+    #[test]
+    fn cli_overrides_win() {
+        let dir = TempDir::new().unwrap();
+        let path = write_config(
+            &dir,
+            r#"
+openai:
+  model: file-model
+search:
+  provider: serp
+  serp_api_key: key
+  serper_api_key: serper-key
+agent:
+  max_tool_calls: 20
+"#,
+        );
+
+        let config = Config::load_from(&path)
+            .unwrap()
+            .with_overrides(
+                Some("cli-model".to_string()),
+                Some(10),
+                Some(crate::config::SearchProviderKind::Serper),
+            )
+            .unwrap();
+
+        assert_eq!(config.openai_model, "cli-model");
+        assert_eq!(config.max_tool_calls, 10);
+        assert_eq!(config.search_provider, crate::config::SearchProviderKind::Serper);
+    }
+}

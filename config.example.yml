@@ -1,0 +1,21 @@
+# deep-research configuration
+# Copy to ~/.config/deep-research/config.yml and edit, or run deep-research once
+# to auto-create the default file at that path.
+
+openai:
+  base_url: http://localhost:1234/v1
+  api_key: ""
+  model: "" # required — set your model name
+
+search:
+  provider: serp # brave | serp | serper
+  brave_api_key: ""
+  serp_api_key: ""
+  serper_api_key: ""
+
+agent:
+  max_tool_calls: 20
+
+fetch:
+  timeout_secs: 30
+  max_bytes: 2000000
