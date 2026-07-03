@@ -8,7 +8,7 @@ pub use search::{
     WebSearchOutput, WebSearchTool,
 };
 
-use crate::cache::{CachingSearchProvider, SearchCache};
+use crate::cache::{CachingSearchProvider, ContentCache, SearchCache, UrlErrorCache};
 use crate::config::{Config, SearchProviderId};
 use crate::error::{AgentError, Result};
 use crate::searxng::{
@@ -40,12 +40,29 @@ pub async fn build_toolset(
         inner
     };
 
+    let content_cache = if config.content_cache.enabled {
+        Some(Arc::new(ContentCache::open_at_config_dir(&config.config_dir())?))
+    } else {
+        None
+    };
+
+    let url_error_cache = if config.url_error_cache.enabled || config.url_error_cache.domains.enabled
+    {
+        Some(Arc::new(UrlErrorCache::open_at_config_dir(&config.config_dir())?))
+    } else {
+        None
+    };
+
     Ok((
         ToolSet::builder()
             .static_tool(WebSearchTool::new(search))
             .static_tool(FetchUrlTool::new(
                 config.fetch_timeout,
                 config.fetch_max_bytes,
+                config.content_cache.clone(),
+                content_cache,
+                config.url_error_cache.clone(),
+                url_error_cache,
             ))
             .build(),
         provider_label,

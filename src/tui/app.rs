@@ -374,10 +374,11 @@ impl App {
 
         lines.push(Line::from(""));
         wrap_styled("URLs read", header, w, &mut lines);
-        if self.urls.is_empty() {
+        let successful_urls: Vec<_> = self.urls.iter().filter(|u| u.error.is_none()).collect();
+        if successful_urls.is_empty() {
             wrap_styled("  (none yet)", dim, w, &mut lines);
         } else {
-            for u in &self.urls {
+            for u in successful_urls {
                 for chunk in textwrap::wrap(&u.url, w) {
                     let line_index = lines.len();
                     let text = chunk.into_owned();
@@ -388,21 +389,17 @@ impl App {
                         target: u.url.clone(),
                     });
                 }
-                if let Some(err) = &u.error {
-                    wrap_styled(&format!("  ✗ {err}"), red, w, &mut lines);
-                } else {
-                    wrap_styled(
-                        &format!(
-                            "  {} chars, {}{}",
-                            u.chars,
-                            u.format,
-                            if u.cached { ", cached" } else { "" }
-                        ),
-                        dim,
-                        w,
-                        &mut lines,
-                    );
-                }
+                wrap_styled(
+                    &format!(
+                        "  {} chars, {}{}",
+                        u.chars,
+                        u.format,
+                        if u.cached { ", cached" } else { "" }
+                    ),
+                    dim,
+                    w,
+                    &mut lines,
+                );
             }
         }
 

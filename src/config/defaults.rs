@@ -41,4 +41,26 @@ cache:
     enabled: true
     min_ttl_secs: 900
     max_ttl_secs: 86400
+  content:
+    enabled: true
+    min_ttl_secs: 3600
+    max_ttl_secs: 604800
+  url_errors:
+    enabled: true
+    ttl_secs:
+      default: 3600
+      "404": 86400
+      "403": 604800
+      "429": 7200
+      "4xx": 21600
+      "5xx": 900
+      timeout: 1800
+      connection: 600
+      oversize: 3600
+      extraction: 3600
+      validation: 604800
+    domains:
+      enabled: true
+      error_threshold: 3
+      blacklist_ttl_secs: 604800
 "#;

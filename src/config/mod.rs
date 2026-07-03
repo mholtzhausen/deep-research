@@ -135,6 +135,8 @@ pub struct Config {
     pub fetch_timeout: Duration,
     pub fetch_max_bytes: usize,
     pub search_cache: crate::cache::SearchCacheConfig,
+    pub content_cache: crate::cache::ContentCacheConfig,
+    pub url_error_cache: crate::cache::UrlErrorCacheConfig,
     pub config_path: std::path::PathBuf,
 }
 
@@ -187,6 +189,8 @@ impl Config {
         }
 
         let search_cache = validate_search_cache(&file.cache.search, &config_path)?;
+        let content_cache = validate_content_cache(&file.cache.content, &config_path)?;
+        let url_error_cache = validate_url_error_cache(&file.cache.url_errors, &config_path)?;
         let search = validate_search(&file.search, &config_path)?;
 
         Ok(Self {
@@ -199,6 +203,8 @@ impl Config {
             fetch_timeout: Duration::from_secs(file.fetch.timeout_secs),
             fetch_max_bytes: file.fetch.max_bytes,
             search_cache,
+            content_cache,
+            url_error_cache,
             config_path,
         })
     }
@@ -361,6 +367,86 @@ fn validate_search_cache(
     })
 }
 
+fn validate_content_cache(
+    cache: &file::ContentCacheSection,
+    config_path: &Path,
+) -> Result<crate::cache::ContentCacheConfig> {
+    if cache.min_ttl_secs == 0 {
+        return Err(AgentError::Config(format!(
+            "`cache.content.min_ttl_secs` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    if cache.max_ttl_secs < cache.min_ttl_secs {
+        return Err(AgentError::Config(format!(
+            "`cache.content.max_ttl_secs` must be >= `cache.content.min_ttl_secs` in `{}`",
+            config_path.display()
+        )));
+    }
+
+    Ok(crate::cache::ContentCacheConfig {
+        enabled: cache.enabled,
+        min_ttl: Duration::from_secs(cache.min_ttl_secs),
+        max_ttl: Duration::from_secs(cache.max_ttl_secs),
+    })
+}
+
+fn validate_url_error_cache(
+    cache: &file::UrlErrorsSection,
+    config_path: &Path,
+) -> Result<crate::cache::UrlErrorCacheConfig> {
+    if cache.ttl_secs.default == 0 {
+        return Err(AgentError::Config(format!(
+            "`cache.url_errors.ttl_secs.default` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    for (code, ttl) in &cache.ttl_secs.by_code {
+        if *ttl == 0 {
+            return Err(AgentError::Config(format!(
+                "`cache.url_errors.ttl_secs.{code}` must be greater than zero in `{}`",
+                config_path.display()
+            )));
+        }
+    }
+
+    if cache.domains.enabled && cache.domains.error_threshold == 0 {
+        return Err(AgentError::Config(format!(
+            "`cache.url_errors.domains.error_threshold` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    if cache.domains.enabled && cache.domains.blacklist_ttl_secs == 0 {
+        return Err(AgentError::Config(format!(
+            "`cache.url_errors.domains.blacklist_ttl_secs` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    let by_code = cache
+        .ttl_secs
+        .by_code
+        .iter()
+        .map(|(k, v)| (k.clone(), Duration::from_secs(*v)))
+        .collect();
+
+    Ok(crate::cache::UrlErrorCacheConfig {
+        enabled: cache.enabled,
+        ttl: crate::cache::UrlErrorTtlConfig {
+            default_ttl: Duration::from_secs(cache.ttl_secs.default),
+            by_code,
+        },
+        domains: crate::cache::DomainBlacklistConfig {
+            enabled: cache.domains.enabled,
+            error_threshold: cache.domains.error_threshold,
+            blacklist_ttl: Duration::from_secs(cache.domains.blacklist_ttl_secs),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,6 +541,85 @@ agent:
         let config = Config::load_from(&path).unwrap();
         assert_eq!(config.search.providers[0], SearchProviderId::Searxng);
         assert!(!config.search.serp.api_key.is_some());
+    }
+
+    #[test]
+    fn rejects_zero_domain_blacklist_threshold() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - serp
+  serp:
+    api_key: key
+cache:
+  url_errors:
+    domains:
+      enabled: true
+      error_threshold: 0
+"#,
+        )
+        .unwrap();
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("cache.url_errors.domains.error_threshold"));
+    }
+
+    #[test]
+    fn rejects_zero_url_error_ttl() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - serp
+  serp:
+    api_key: key
+cache:
+  url_errors:
+    ttl_secs:
+      default: 0
+"#,
+        )
+        .unwrap();
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("cache.url_errors.ttl_secs.default"));
+    }
+
+    #[test]
+    fn rejects_invalid_content_cache_ttl() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - serp
+  serp:
+    api_key: key
+cache:
+  content:
+    min_ttl_secs: 3600
+    max_ttl_secs: 60
+"#,
+        )
+        .unwrap();
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("cache.content.max_ttl_secs"));
     }
 
     #[test]

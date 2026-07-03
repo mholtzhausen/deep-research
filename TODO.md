@@ -13,15 +13,15 @@
 
 - [x] In addition to max_tool_calls, add max_search_results, max_searches, max_url_reads and support for these contstraints. (max_searches and max_url_reads are enforced per-run in the agent loop; max_search_results clamps per-query results.)
 
-- [ ] Cache Site Content (~/.config/deep-research/cache/content.db sqlite database)
-  - [ ] Dynamic Cache timeout based on site content
-  - [ ] Set min cache timemout constant
-  - [ ] Set max cache timemout constant
-- [ ] Store urls with read errors to avoid them in the future. (~/.config/deep-research/cache/urls.db sqlite database)
-  - [ ] config structure to decide how long to store error urls based on error code
-- [ ] Store domains with read errors to avoid them in the future. (~/.config/deep-research/cache/urls.db sqlite database)
-  - [ ] After a configurable number of errors on a domain, add it to the blacklist.
-  - [ ] configurable blacklist expiration time
+- [x] Cache Site Content (~/.config/deep-research/cache/content.db sqlite database)
+  - [x] Dynamic Cache timeout based on site content
+  - [x] Set min cache timemout constant
+  - [x] Set max cache timemout constant
+- [x] Store urls with read errors to avoid them in the future. (~/.config/deep-research/cache/urls.db sqlite database)
+  - [x] config structure to decide how long to store error urls based on error code
+- [x] Store domains with read errors to avoid them in the future. (~/.config/deep-research/cache/urls.db sqlite database)
+  - [x] After a configurable number of errors on a domain, add it to the blacklist.
+  - [x] configurable blacklist expiration time
 - [ ] For each domain where content is read, assess the quality of the content and adjust a moving score for the domain.
 
 #ice-box

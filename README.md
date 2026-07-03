@@ -9,6 +9,7 @@ A Rust deep-research agent with explicit `max_tool_calls` budgeting, built on [r
 - Concurrent tool execution with upfront budget reservation
 - `web_search` via SearXNG (Docker, preferred) or Brave / Serper / SerpAPI fallback
 - SQLite-backed search result cache (`~/.config/deep-research/cache/search.db`)
+- SQLite-backed fetched page cache (`~/.config/deep-research/cache/content.db`)
 - `fetch_url` with HTML-to-text extraction
 - Interactive TUI (ratatui) for live progress and results; use `--quiet` for plain stdout
 - Markdown answer export via `--output-file` or `Ctrl+S` in the TUI
@@ -53,6 +54,14 @@ cp config.example.yml ~/.config/deep-research/config.yml
 | `cache.search.enabled` | Cache web search results | `true` |
 | `cache.search.min_ttl_secs` | Minimum search cache TTL (seconds) | `900` (15 min) |
 | `cache.search.max_ttl_secs` | Maximum search cache TTL (seconds) | `86400` (24 h) |
+| `cache.content.enabled` | Cache fetched page content | `true` |
+| `cache.content.min_ttl_secs` | Minimum content cache TTL (seconds) | `3600` (1 h) |
+| `cache.content.max_ttl_secs` | Maximum content cache TTL (seconds) | `604800` (7 d) |
+| `cache.url_errors.enabled` | Remember failed URL fetches and skip retries | `true` |
+| `cache.url_errors.ttl_secs` | Per-error-code TTL overrides (see below) | see defaults |
+| `cache.url_errors.domains.enabled` | Blacklist domains after repeated fetch failures | `true` |
+| `cache.url_errors.domains.error_threshold` | Errors on a domain before blacklisting | `3` |
+| `cache.url_errors.domains.blacklist_ttl_secs` | How long a blacklisted domain is skipped | `604800` (7 d) |
 
 `max_searches` and `max_url_reads` are enforced per run inside the agent loop: once the cap is reached the corresponding tool calls are rejected with a note back to the model so it synthesizes from what it already has. `max_searches` is taken from whichever provider is active for the run. These caps are independent of the shared `agent.max_tool_calls` budget.
 
@@ -73,6 +82,12 @@ System and loop prompts live as plain-text files under `assets/prompts/` in the 
 To reset a prompt to the shipped default, delete its file from `{config_dir}/prompts/` and run deep-research again.
 
 Search cache TTL is computed per query from result coverage and freshness keywords, then clamped between min and max. Cache files live under `{config_dir}/cache/search.db` (alongside `config.yml`). Only non-empty result sets are cached — empty responses (transient backend rate-limits, CAPTCHAs, or engines not yet warmed up) are never cached, so they are retried on the next query rather than being pinned for the whole TTL window.
+
+Content cache TTL is computed per URL from content richness (character count), format (PDFs score higher), and freshness signals in the URL or body, then clamped between min and max. Cached pages live under `{config_dir}/cache/content.db`. Failed fetches are never cached there.
+
+Failed URL fetches are recorded in `{config_dir}/cache/urls.db` with a TTL chosen from `cache.url_errors.ttl_secs` based on the error type (HTTP status, `timeout`, `connection`, `oversize`, `extraction`, or `validation`). Use `4xx` / `5xx` as fallbacks for unlisted status codes. Cached failures are returned immediately on retry until they expire; a successful fetch clears the error entry.
+
+When `cache.url_errors.domains` is enabled, repeated failures on the same domain are counted in the same database. After `error_threshold` errors, the entire domain is blacklisted for `blacklist_ttl_secs` and all URLs on that host are skipped. A successful fetch from the domain clears its error count and blacklist entry.
 
 When `searxng` appears in `search.providers`, deep-research tries it first (in list order). If `search.searxng.host` is set, that remote instance is used and no local Docker container is started. Otherwise it starts a local SearXNG instance via Docker: on first run it creates `{config_dir}/searxng/data/` and `{config_dir}/searxng/config/` owned by your user, copies bundled `settings.yml` into the config directory if missing, and runs a foreground `docker run --rm --name searxng-deep-research --user <uid>:<gid>` container mapped to the first available port from `8888`. Any pre-existing container with that name is force-removed before starting. The container is never detached: it runs for the lifetime of the research session and is force-removed automatically when deep-research exits (even if the client process is killed). Searches are issued as `POST` requests to `/search` with a form-encoded body (`format=json`). Use `deep-research search` to start SearXNG alone; if `search.searxng.host` is set, that command prints the host URL and exits. Otherwise it prints the web UI URL and waits for Esc or Ctrl+C. It polls `/healthz` until ready or `search.searxng.startup_timeout_secs` elapses, then tries the next provider in `search.providers`. Search query parameters (`language`, `safesearch`, etc.) for local Docker are read from the deployed SearXNG `settings.yml`; remote hosts use defaults. If no provider in the list is available, the program exits with an error.
 

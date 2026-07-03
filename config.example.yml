@@ -43,3 +43,25 @@ cache:
     enabled: true
     min_ttl_secs: 900      # 15 minutes
     max_ttl_secs: 86400    # 24 hours
+  content:
+    enabled: true
+    min_ttl_secs: 3600     # 1 hour
+    max_ttl_secs: 604800   # 7 days
+  url_errors:
+    enabled: true
+    ttl_secs:
+      default: 3600        # 1 hour
+      "404": 86400         # 24 hours
+      "403": 604800        # 7 days
+      "429": 7200          # 2 hours
+      "4xx": 21600         # 6 hours (fallback for unlisted 4xx)
+      "5xx": 900           # 15 minutes (fallback for 5xx)
+      timeout: 1800        # 30 minutes
+      connection: 600      # 10 minutes
+      oversize: 3600
+      extraction: 3600
+      validation: 604800   # 7 days (bad URL/scheme)
+    domains:
+      enabled: true
+      error_threshold: 3   # blacklist after this many errors on a domain
+      blacklist_ttl_secs: 604800  # 7 days

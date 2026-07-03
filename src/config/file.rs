@@ -1,6 +1,7 @@
 use crate::config::defaults::DEFAULT_CONFIG_TEMPLATE;
 use crate::error::{AgentError, Result};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +84,10 @@ pub struct FetchSection {
 pub struct CacheSection {
     #[serde(default)]
     pub search: SearchCacheSection,
+    #[serde(default)]
+    pub content: ContentCacheSection,
+    #[serde(default)]
+    pub url_errors: UrlErrorsSection,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +98,44 @@ pub struct SearchCacheSection {
     pub min_ttl_secs: u64,
     #[serde(default = "default_search_cache_max_ttl_secs")]
     pub max_ttl_secs: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContentCacheSection {
+    #[serde(default = "default_content_cache_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_content_cache_min_ttl_secs")]
+    pub min_ttl_secs: u64,
+    #[serde(default = "default_content_cache_max_ttl_secs")]
+    pub max_ttl_secs: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UrlErrorsSection {
+    #[serde(default = "default_url_errors_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub ttl_secs: UrlErrorTtlSection,
+    #[serde(default)]
+    pub domains: DomainBlacklistSection,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DomainBlacklistSection {
+    #[serde(default = "default_domain_blacklist_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_domain_blacklist_error_threshold")]
+    pub error_threshold: usize,
+    #[serde(default = "default_domain_blacklist_ttl_secs")]
+    pub blacklist_ttl_secs: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UrlErrorTtlSection {
+    #[serde(default = "default_url_error_ttl_secs")]
+    pub default: u64,
+    #[serde(flatten)]
+    pub by_code: HashMap<String, u64>,
 }
 
 impl Default for OpenAiSection {
@@ -166,10 +209,51 @@ impl Default for SearchCacheSection {
     }
 }
 
+impl Default for ContentCacheSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_content_cache_enabled(),
+            min_ttl_secs: default_content_cache_min_ttl_secs(),
+            max_ttl_secs: default_content_cache_max_ttl_secs(),
+        }
+    }
+}
+
+impl Default for UrlErrorTtlSection {
+    fn default() -> Self {
+        Self {
+            default: default_url_error_ttl_secs(),
+            by_code: default_url_error_ttl_by_code(),
+        }
+    }
+}
+
+impl Default for UrlErrorsSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_url_errors_enabled(),
+            ttl_secs: UrlErrorTtlSection::default(),
+            domains: DomainBlacklistSection::default(),
+        }
+    }
+}
+
+impl Default for DomainBlacklistSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_domain_blacklist_enabled(),
+            error_threshold: default_domain_blacklist_error_threshold(),
+            blacklist_ttl_secs: default_domain_blacklist_ttl_secs(),
+        }
+    }
+}
+
 impl Default for CacheSection {
     fn default() -> Self {
         Self {
             search: SearchCacheSection::default(),
+            content: ContentCacheSection::default(),
+            url_errors: UrlErrorsSection::default(),
         }
     }
 }
@@ -232,6 +316,56 @@ fn default_search_cache_min_ttl_secs() -> u64 {
 
 fn default_search_cache_max_ttl_secs() -> u64 {
     86_400
+}
+
+fn default_content_cache_enabled() -> bool {
+    true
+}
+
+fn default_content_cache_min_ttl_secs() -> u64 {
+    crate::cache::CONTENT_CACHE_MIN_TTL_SECS
+}
+
+fn default_content_cache_max_ttl_secs() -> u64 {
+    crate::cache::CONTENT_CACHE_MAX_TTL_SECS
+}
+
+fn default_url_errors_enabled() -> bool {
+    true
+}
+
+fn default_url_error_ttl_secs() -> u64 {
+    crate::cache::URL_ERROR_DEFAULT_TTL_SECS
+}
+
+fn default_url_error_ttl_by_code() -> HashMap<String, u64> {
+    [
+        ("404", 86_400),
+        ("403", 604_800),
+        ("429", 7_200),
+        ("4xx", 21_600),
+        ("5xx", 900),
+        ("timeout", 1_800),
+        ("connection", 600),
+        ("oversize", 3_600),
+        ("extraction", 3_600),
+        ("validation", 604_800),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
+}
+
+fn default_domain_blacklist_enabled() -> bool {
+    true
+}
+
+fn default_domain_blacklist_error_threshold() -> usize {
+    crate::cache::DOMAIN_BLACKLIST_DEFAULT_ERROR_THRESHOLD
+}
+
+fn default_domain_blacklist_ttl_secs() -> u64 {
+    crate::cache::DOMAIN_BLACKLIST_DEFAULT_TTL_SECS
 }
 
 pub fn default_config_path() -> Result<PathBuf> {

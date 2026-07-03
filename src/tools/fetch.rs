@@ -1,7 +1,12 @@
-use crate::error::{AgentError, Result};
+use crate::cache::{
+    compute_content_ttl, content_cache_key, format_cached_domain_blacklist, format_cached_error,
+    parse_content_format, ContentCache, ContentCacheConfig, UrlErrorCache, UrlErrorCacheConfig,
+    UrlErrorCode,
+};
 use rig::completion::ToolDefinition;
 use rig::tool::Tool;
 use serde::Deserialize;
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -11,14 +16,31 @@ const MAX_TEXT_CHARS: usize = 8_000;
 #[error("fetch failed: {0}")]
 pub struct FetchUrlToolError(String);
 
+#[derive(Debug)]
+struct ClassifiedFetchError {
+    code: UrlErrorCode,
+    message: String,
+}
+
 #[derive(Clone)]
 pub struct FetchUrlTool {
     max_bytes: usize,
     client: reqwest::Client,
+    cache: Option<Arc<ContentCache>>,
+    cache_config: ContentCacheConfig,
+    url_error_cache: Option<Arc<UrlErrorCache>>,
+    url_error_config: UrlErrorCacheConfig,
 }
 
 impl FetchUrlTool {
-    pub fn new(timeout: Duration, max_bytes: usize) -> Self {
+    pub fn new(
+        timeout: Duration,
+        max_bytes: usize,
+        cache_config: ContentCacheConfig,
+        cache: Option<Arc<ContentCache>>,
+        url_error_config: UrlErrorCacheConfig,
+        url_error_cache: Option<Arc<UrlErrorCache>>,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::limited(5))
@@ -26,29 +48,52 @@ impl FetchUrlTool {
             .build()
             .expect("failed to build HTTP client");
 
-        Self { max_bytes, client }
-    }
-
-    fn validate_url(url: &str) -> Result<Url> {
-        let parsed = Url::parse(url).map_err(|e| AgentError::Fetch(e.to_string()))?;
-        match parsed.scheme() {
-            "http" | "https" => Ok(parsed),
-            other => Err(AgentError::Fetch(format!(
-                "unsupported URL scheme `{other}`; only http and https are allowed"
-            ))),
+        Self {
+            max_bytes,
+            client,
+            cache,
+            cache_config,
+            url_error_cache,
+            url_error_config,
         }
     }
 
-    async fn fetch_and_extract(&self, url: &str) -> Result<String> {
+    fn validate_url(url: &str) -> Result<Url, ClassifiedFetchError> {
+        let parsed = Url::parse(url).map_err(|e| ClassifiedFetchError {
+            code: UrlErrorCode::Validation,
+            message: e.to_string(),
+        })?;
+        match parsed.scheme() {
+            "http" | "https" => Ok(parsed),
+            other => Err(ClassifiedFetchError {
+                code: UrlErrorCode::Validation,
+                message: format!(
+                    "unsupported URL scheme `{other}`; only http and https are allowed"
+                ),
+            }),
+        }
+    }
+
+    async fn fetch_and_extract(&self, url: &str) -> Result<String, ClassifiedFetchError> {
         let parsed = Self::validate_url(url)?;
 
         let response = self
             .client
             .get(parsed.clone())
             .send()
-            .await?
-            .error_for_status()
-            .map_err(|e| AgentError::Fetch(e.to_string()))?;
+            .await
+            .map_err(|e| ClassifiedFetchError {
+                code: UrlErrorCode::from_reqwest_error(&e),
+                message: e.to_string(),
+            })?;
+
+        if !response.status().is_success() {
+            let status = response.status().as_u16();
+            return Err(ClassifiedFetchError {
+                code: UrlErrorCode::from_http_status(status),
+                message: format!("HTTP status {status}"),
+            });
+        }
 
         let content_type = response
             .headers()
@@ -59,13 +104,19 @@ impl FetchUrlTool {
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| AgentError::Fetch(e.to_string()))?;
+            .map_err(|e| ClassifiedFetchError {
+                code: UrlErrorCode::from_reqwest_error(&e),
+                message: e.to_string(),
+            })?;
 
         if bytes.len() > self.max_bytes {
-            return Err(AgentError::Fetch(format!(
-                "response body exceeds limit of {} bytes",
-                self.max_bytes
-            )));
+            return Err(ClassifiedFetchError {
+                code: UrlErrorCode::Oversize,
+                message: format!(
+                    "response body exceeds limit of {} bytes",
+                    self.max_bytes
+                ),
+            });
         }
 
         let text = extract_text(&bytes, parsed.as_str(), content_type.as_deref())?;
@@ -129,17 +180,21 @@ fn is_pdf(content_type: Option<&str>, url: &str, bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
-fn extract_text(bytes: &[u8], url: &str, content_type: Option<&str>) -> Result<String> {
+fn extract_text(bytes: &[u8], url: &str, content_type: Option<&str>) -> Result<String, ClassifiedFetchError> {
     if is_pdf(content_type, url, bytes) {
         let text = pdf_extract::extract_text_from_mem(bytes).map_err(|e| {
-            AgentError::Fetch(format!("pdf text extraction failed: {e}"))
+            ClassifiedFetchError {
+                code: UrlErrorCode::Extraction,
+                message: format!("pdf text extraction failed: {e}"),
+            }
         })?;
 
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return Err(AgentError::Fetch(
-                "pdf contained no extractable text (may be scanned/image-only)".into(),
-            ));
+            return Err(ClassifiedFetchError {
+                code: UrlErrorCode::Extraction,
+                message: "pdf contained no extractable text (may be scanned/image-only)".into(),
+            });
         }
 
         return Ok(trimmed.to_string());
@@ -187,15 +242,79 @@ impl Tool for FetchUrlTool {
     }
 
     async fn call(&self, args: Self::Args) -> std::result::Result<Self::Output, Self::Error> {
-        let content = self
-            .fetch_and_extract(&args.url)
-            .await
-            .map_err(|e| FetchUrlToolError(e.to_string()))?;
+        let url = args.url.trim();
+        let cache_key = content_cache_key(url);
 
-        Ok(FetchUrlOutput {
-            content,
-            cached_until: None,
-        })
+        if self.cache_config.enabled {
+            if let Some(cache) = &self.cache {
+                if let Some((content, expires_at)) = cache.get(&cache_key) {
+                    tracing::debug!(url = %url, "content cache hit");
+                    return Ok(FetchUrlOutput {
+                        content,
+                        cached_until: Some(crate::cache::format_cached_until(expires_at)),
+                    });
+                }
+            }
+        }
+
+        if self.url_error_config.enabled {
+            if let Some(cache) = &self.url_error_cache {
+                if let Some(cached) = cache.get(url) {
+                    tracing::debug!(url = %url, "url error cache hit");
+                    return Err(FetchUrlToolError(format_cached_error(&cached)));
+                }
+            }
+        }
+
+        match self.fetch_and_extract(url).await {
+            Ok(content) => {
+                if let Some(cache) = &self.url_error_cache {
+                    cache.remove(url);
+                    cache.clear_domain(url);
+                }
+
+                if self.cache_config.enabled {
+                    if let Some(cache) = &self.cache {
+                        let format = parse_content_format(&content);
+                        let ttl = compute_content_ttl(
+                            url,
+                            &content,
+                            format,
+                            self.cache_config.min_ttl,
+                            self.cache_config.max_ttl,
+                        );
+                        cache.put(&cache_key, url, &content, format, ttl);
+                    }
+                }
+
+                Ok(FetchUrlOutput {
+                    content,
+                    cached_until: None,
+                })
+            }
+            Err(err) => {
+                if self.url_error_config.enabled {
+                    if let Some(cache) = &self.url_error_cache {
+                        let ttl = self.url_error_config.ttl.ttl_for(&err.code);
+                        cache.put(url, &err.code, &err.message, ttl);
+                    }
+                }
+
+                if self.url_error_config.domains.enabled {
+                    if let Some(cache) = &self.url_error_cache {
+                        if let Some(blacklisted) =
+                            cache.record_domain_error(url, &self.url_error_config.domains)
+                        {
+                            return Err(FetchUrlToolError(format_cached_domain_blacklist(
+                                &blacklisted,
+                            )));
+                        }
+                    }
+                }
+
+                Err(FetchUrlToolError(err.message))
+            }
+        }
     }
 }
 
@@ -205,7 +324,13 @@ mod tests {
 
     #[test]
     fn rejects_non_http_schemes() {
-        assert!(FetchUrlTool::validate_url("file:///etc/passwd").is_err());
+        assert!(matches!(
+            FetchUrlTool::validate_url("file:///etc/passwd"),
+            Err(ClassifiedFetchError {
+                code: UrlErrorCode::Validation,
+                ..
+            })
+        ));
         assert!(FetchUrlTool::validate_url("https://example.com").is_ok());
     }
 
