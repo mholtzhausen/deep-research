@@ -1,6 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use deep_research::{
-    build_agent, lms, Config, OpenAiProvider, ProgressEvent, ProgressSink, SearchProviderId,
+    build_agent, lms, reset_prompts, Config, OpenAiProvider, ProgressEvent, ProgressSink,
+    SearchProviderId,
 };
 use futures::FutureExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -65,6 +66,12 @@ enum Command {
     Search {
         #[command(flatten)]
         flags: SearchFlags,
+    },
+    /// Reset prompt templates in the config directory to bundled defaults
+    ResetPrompts {
+        /// Path to config file (default: ~/.config/deep-research/config.yml)
+        #[arg(long)]
+        config: Option<PathBuf>,
     },
 }
 
@@ -168,6 +175,7 @@ async fn async_main() -> deep_research::Result<()> {
         }
         Some(Command::Query { question, flags }) => run_query(question, flags).await,
         Some(Command::Search { flags }) => run_search(flags).await,
+        Some(Command::ResetPrompts { config }) => run_reset_prompts(config).await,
     }
 }
 
@@ -200,6 +208,16 @@ async fn run_search(flags: SearchFlags) -> deep_research::Result<()> {
         flags.verbose,
     )
     .await
+}
+
+async fn run_reset_prompts(config_path: Option<PathBuf>) -> deep_research::Result<()> {
+    let config = load_config(config_path.as_ref())?;
+    reset_prompts(&config.config_dir())?;
+    eprintln!(
+        "Reset prompt templates in {}",
+        config.config_dir().join("prompts").display()
+    );
+    Ok(())
 }
 
 async fn run_quiet(
@@ -250,7 +268,14 @@ async fn run_tui(
         max_url_reads: config.max_url_reads,
     };
 
-    let tui_handle = std::thread::spawn(move || deep_research::tui::run(rx, question_owned, limits));
+    let persistence = deep_research::tui::PersistenceSettings {
+        auto_save: config.persistence.enabled,
+        default_dir: config.persistence.path.clone(),
+    };
+
+    let tui_handle = std::thread::spawn(move || {
+        deep_research::tui::run(rx, question_owned, limits, persistence)
+    });
 
     if config.openai_provider == OpenAiProvider::Lms {
         let _ = tx.send(ProgressEvent::ModelLoadStarted {
@@ -303,8 +328,12 @@ async fn run_tui(
 
     match &run_result {
         Ok(Ok(answer)) => {
+            let slug =
+                deep_research::output::generate_filename_slug(config, question, answer).await;
+            let suggested_filename = deep_research::output::default_save_filename(&slug);
             let _ = tx.send(ProgressEvent::Complete {
                 answer: answer.clone(),
+                suggested_filename,
             });
         }
         Ok(Err(e)) => {

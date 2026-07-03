@@ -99,6 +99,10 @@ mod tests {
             openai_api_key: String::new(),
             openai_model: "lmstudio-community/qwen2.5-7b-instruct".to_string(),
             openai_provider: crate::config::OpenAiProvider::Lms,
+            persistence: crate::config::PersistenceConfig {
+                enabled: false,
+                path: None,
+            },
             search: crate::config::SearchConfig {
                 providers: vec![crate::config::SearchProviderId::Searxng],
                 searxng: crate::config::SearxngProviderConfig {

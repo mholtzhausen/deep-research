@@ -175,11 +175,18 @@ impl SearchConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct PersistenceConfig {
+    pub enabled: bool,
+    pub path: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub openai_base_url: String,
     pub openai_api_key: String,
     pub openai_model: String,
     pub openai_provider: OpenAiProvider,
+    pub persistence: PersistenceConfig,
     pub search: SearchConfig,
     pub max_tool_calls: usize,
     pub max_url_reads: usize,
@@ -244,11 +251,17 @@ impl Config {
         let url_error_cache = validate_url_error_cache(&file.cache.url_errors, &config_path)?;
         let search = validate_search(&file.search, &config_path)?;
 
+        let persistence_path = non_empty_option(&file.persistence.path).map(std::path::PathBuf::from);
+
         Ok(Self {
             openai_base_url: file.openai.base_url,
             openai_api_key: file.openai.api_key,
             openai_model: file.openai.model,
             openai_provider: OpenAiProvider::resolve(&file.openai.provider),
+            persistence: PersistenceConfig {
+                enabled: file.persistence.enabled,
+                path: persistence_path,
+            },
             search,
             max_tool_calls: file.agent.max_tool_calls,
             max_url_reads: file.agent.max_url_reads,

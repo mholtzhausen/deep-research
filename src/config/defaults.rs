@@ -7,6 +7,10 @@ openai:
   model: "" # required — set your model name
   provider: openai # [ lms, openai ]
 
+persistence:
+  enabled: false
+  path: "" # optional default save folder
+
 search:
   providers:
     - searxng

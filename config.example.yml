@@ -8,11 +8,17 @@ openai:
   model: "" # required — set your model name
   provider: openai # [ lms, openai ]
 
+persistence:
+  enabled: true
+  path: /home/nemesarial/deep-research/
+
 search:
   # Providers are tried in order; the first available one is used.
   providers:
     - searxng
     - serp
+    - brave
+
   searxng:
     # host: "" # optional — use a remote instance instead of starting Docker locally
     startup_timeout_secs: 30

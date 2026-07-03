@@ -1,6 +1,12 @@
+mod filename;
+
 use crate::cache::set_private_file_permissions;
 use crate::error::{AgentError, Result};
 use std::path::{Path, PathBuf};
+
+pub use filename::{
+    default_save_filename, generate_filename_slug, normalize_markdown_filename, slugify_fallback,
+};
 
 /// Returns `path` when it does not exist; otherwise inserts a UTC timestamp before the extension.
 pub fn resolve_output_path(path: &Path) -> PathBuf {

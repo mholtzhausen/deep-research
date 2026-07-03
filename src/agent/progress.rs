@@ -50,6 +50,7 @@ pub enum ProgressEvent {
     },
     Complete {
         answer: String,
+        suggested_filename: String,
     },
     Error {
         message: String,
@@ -346,7 +347,7 @@ impl Progress {
                 );
                 let _ = writeln!(io::stderr());
             }
-            ProgressEvent::Complete { answer } => {
+            ProgressEvent::Complete { answer, .. } => {
                 let _ = writeln!(io::stderr());
                 let _ = writeln!(io::stderr(), "── Answer ──");
                 let _ = writeln!(io::stdout(), "{answer}");

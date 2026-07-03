@@ -1,6 +1,7 @@
 use crate::agent::ProgressEvent;
 use crate::output;
 use crate::tui::markdown::markdown_to_lines;
+use crate::tui::save_dialog::{draw_save_dialog, ensure_save_dir, SaveDialog};
 use crossterm::cursor::MoveTo;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use crossterm::queue;
@@ -78,6 +79,12 @@ pub struct ResearchLimits {
     pub max_url_reads: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct PersistenceSettings {
+    pub auto_save: bool,
+    pub default_dir: Option<PathBuf>,
+}
+
 pub struct TuiOutcome {
     pub saved_path: Option<PathBuf>,
 }
@@ -102,18 +109,21 @@ pub struct App {
     content_hit_rect: Rect,
     sidebar_hit_rect: Rect,
     overlay: Overlay,
-    save_input: String,
-    save_message: Option<String>,
+    save_dialog: Option<SaveDialog>,
     should_quit: bool,
     pending_query: Option<String>,
     pending_url: Option<String>,
+    persistence: PersistenceSettings,
+    suggested_filename: Option<String>,
 }
 
 impl App {
-    pub fn new(question: String, limits: ResearchLimits) -> Self {
+    pub fn new(question: String, limits: ResearchLimits, persistence: PersistenceSettings) -> Self {
         Self {
             question,
             limits,
+            persistence,
+            suggested_filename: None,
             search_provider: None,
             model_loading: false,
             loading_model: None,
@@ -131,8 +141,7 @@ impl App {
             content_hit_rect: Rect::default(),
             sidebar_hit_rect: Rect::default(),
             overlay: Overlay::None,
-            save_input: String::new(),
-            save_message: None,
+            save_dialog: None,
             should_quit: false,
             pending_query: None,
             pending_url: None,
@@ -162,7 +171,7 @@ impl App {
         self.urls.iter().filter(|u| u.error.is_none()).count()
     }
 
-    fn handle_event(&mut self, event: ProgressEvent) {
+    fn handle_event(&mut self, event: ProgressEvent) -> Option<PathBuf> {
         match event {
             ProgressEvent::Thinking { reasoning, text } => {
                 self.status = "Thinking…".to_string();
@@ -296,11 +305,18 @@ impl App {
                     "Budget warning: {remaining} tool call(s) remaining"
                 ));
             }
-            ProgressEvent::Complete { answer } => {
+            ProgressEvent::Complete {
+                answer,
+                suggested_filename,
+            } => {
                 self.answer = answer;
                 self.answer_lines = markdown_to_lines(&self.answer);
                 self.phase = Phase::Complete;
                 self.content_scroll = 0;
+                self.suggested_filename = Some(suggested_filename.clone());
+                if self.persistence.auto_save && !self.answer.is_empty() {
+                    return self.auto_save(&suggested_filename);
+                }
                 self.status = "Research complete — Esc to exit, Ctrl+S to save".to_string();
             }
             ProgressEvent::Error { message } => {
@@ -313,6 +329,30 @@ impl App {
                 self.push_activity(format!("Fatal error: {message}"));
                 self.status = format!("Fatal error: {message}");
                 self.should_quit = true;
+            }
+        }
+        None
+    }
+
+    fn auto_save(&mut self, suggested_filename: &str) -> Option<PathBuf> {
+        self.status = "Saving…".to_string();
+        let dir = match ensure_save_dir(self.persistence.default_dir.as_ref()) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.status = format!("Save failed: {e}");
+                return None;
+            }
+        };
+
+        let path = dir.join(suggested_filename);
+        match output::write_markdown_output(&path, &self.question, &self.answer) {
+            Ok(written) => {
+                self.status = format!("Saved to {}", written.display());
+                Some(written)
+            }
+            Err(e) => {
+                self.status = format!("Save failed: {e}");
+                None
             }
         }
     }
@@ -435,6 +475,21 @@ impl App {
         }
     }
 
+    fn open_save_dialog(&mut self, suggested_filename: &str) {
+        let initial_dir = match ensure_save_dir(self.persistence.default_dir.as_ref()) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.status = format!("Cannot open save dialog: {e}");
+                return;
+            }
+        };
+        self.save_dialog = Some(SaveDialog::open(
+            initial_dir,
+            suggested_filename.to_string(),
+        ));
+        self.overlay = Overlay::SavePrompt;
+    }
+
     fn handle_key(
         &mut self,
         key: KeyEvent,
@@ -460,9 +515,11 @@ impl App {
                     && self.phase == Phase::Complete
                     && !self.answer.is_empty() =>
             {
-                self.overlay = Overlay::SavePrompt;
-                self.save_input = "research.md".to_string();
-                self.save_message = None;
+                let suggested = self
+                    .suggested_filename
+                    .clone()
+                    .unwrap_or_else(|| output::default_save_filename("research"));
+                self.open_save_dialog(&suggested);
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.scroll_content(-1, content_viewport, content_width)
@@ -492,6 +549,13 @@ impl App {
         content_width: u16,
         sidebar_width: u16,
     ) {
+        if self.overlay == Overlay::SavePrompt {
+            if let Some(dialog) = self.save_dialog.as_mut() {
+                dialog.handle_mouse(mouse);
+            }
+            return;
+        }
+
         if self.overlay != Overlay::None {
             return;
         }
@@ -523,37 +587,20 @@ impl App {
     }
 
     fn handle_save_key(&mut self, key: KeyEvent) -> Option<PathBuf> {
-        match key.code {
-            KeyCode::Esc => {
-                self.overlay = Overlay::None;
-                self.save_input.clear();
-            }
-            KeyCode::Enter => {
-                let path = PathBuf::from(self.save_input.trim());
-                if path.as_os_str().is_empty() {
-                    self.save_message = Some("Filename cannot be empty".to_string());
-                    return None;
-                }
-                match output::write_markdown_output(&path, &self.question, &self.answer) {
-                    Ok(written) => {
-                        self.save_message = Some(format!("Saved to {}", written.display()));
-                        self.overlay = Overlay::None;
-                        return Some(written);
-                    }
-                    Err(e) => {
-                        self.save_message = Some(e.to_string());
-                    }
-                }
-            }
-            KeyCode::Backspace => {
-                self.save_input.pop();
-            }
-            KeyCode::Char(c) => {
-                self.save_input.push(c);
-            }
-            _ => {}
+        let Some(dialog) = self.save_dialog.as_mut() else {
+            self.overlay = Overlay::None;
+            return None;
+        };
+
+        let outcome = dialog.handle_key(key, &self.question, &self.answer);
+        if let Some(path) = &outcome.saved_path {
+            self.status = format!("Saved to {}", path.display());
         }
-        None
+        if !outcome.open {
+            self.overlay = Overlay::None;
+            self.save_dialog = None;
+        }
+        outcome.saved_path
     }
 }
 
@@ -857,7 +904,11 @@ fn draw_ui(frame: &mut ratatui::Frame, app: &mut App, links: &mut Vec<OverlayLin
 
     match app.overlay {
         Overlay::ExitConfirm => draw_exit_confirm(frame),
-        Overlay::SavePrompt => draw_save_prompt(frame, app),
+        Overlay::SavePrompt => {
+            if let Some(dialog) = app.save_dialog.as_mut() {
+                draw_save_dialog(frame, dialog);
+            }
+        }
         Overlay::None => {}
     }
 }
@@ -890,37 +941,6 @@ fn draw_exit_confirm(frame: &mut ratatui::Frame) {
         .title(" Exit? ")
         .title_style(Style::default().fg(Color::Yellow));
     let text = Paragraph::new("Press Esc again to quit, or Enter/N to stay.").block(block);
-    frame.render_widget(text, area);
-}
-
-fn draw_save_prompt(frame: &mut ratatui::Frame, app: &App) {
-    let area = centered_rect(60, 30, frame.area());
-    frame.render_widget(Clear, area);
-    let mut lines = vec![
-        Line::from("Save results to file:"),
-        Line::from(""),
-        Line::from(Span::styled(
-            format!("> {}", app.save_input),
-            Style::default().add_modifier(Modifier::BOLD),
-        )),
-    ];
-    if let Some(msg) = &app.save_message {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            msg.clone(),
-            Style::default().fg(Color::Yellow),
-        )));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "Enter save  Esc cancel",
-        Style::default().fg(Color::DarkGray),
-    )));
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .title(" Save ")
-        .title_style(Style::default().fg(Color::Green));
-    let text = Paragraph::new(lines).block(block);
     frame.render_widget(text, area);
 }
 
@@ -977,12 +997,13 @@ pub fn run(
     rx: Receiver<ProgressEvent>,
     question: String,
     limits: ResearchLimits,
+    persistence: PersistenceSettings,
 ) -> io::Result<TuiOutcome> {
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(question, limits);
+    let mut app = App::new(question, limits, persistence);
     let mut saved_path = None;
     let mut layout = PanelLayout {
         content_area: Rect::default(),
@@ -1031,7 +1052,9 @@ pub fn run(
             }
 
             while let Ok(event) = rx.try_recv() {
-                app.handle_event(event);
+                if let Some(path) = app.handle_event(event) {
+                    saved_path = Some(path);
+                }
             }
 
             if app.should_quit {

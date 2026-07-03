@@ -9,6 +9,8 @@ pub struct FileConfig {
     #[serde(default)]
     pub openai: OpenAiSection,
     #[serde(default)]
+    pub persistence: PersistenceSection,
+    #[serde(default)]
     pub search: SearchSection,
     #[serde(default)]
     pub agent: AgentSection,
@@ -16,6 +18,14 @@ pub struct FileConfig {
     pub fetch: FetchSection,
     #[serde(default)]
     pub cache: CacheSection,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PersistenceSection {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub path: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,6 +152,15 @@ pub struct UrlErrorTtlSection {
     pub default: u64,
     #[serde(flatten)]
     pub by_code: HashMap<String, u64>,
+}
+
+impl Default for PersistenceSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            path: String::new(),
+        }
+    }
 }
 
 impl Default for OpenAiSection {
@@ -271,6 +290,7 @@ impl Default for FileConfig {
     fn default() -> Self {
         Self {
             openai: OpenAiSection::default(),
+            persistence: PersistenceSection::default(),
             search: SearchSection::default(),
             agent: AgentSection::default(),
             fetch: FetchSection::default(),

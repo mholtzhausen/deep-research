@@ -27,7 +27,7 @@ pub async fn build_agent(
         tools::build_toolset(config, searxng_verbose).await?;
 
     let (_, max_searches) = config.search.limits_for_label(search_provider);
-    let prompts = AgentPrompts::load(&config.config_dir())?;
+    let prompts = AgentPrompts::load(&config.config_dir(), config, search_provider)?;
 
     let mut agent =
         ResearchAgent::with_prompts(model, toolset, config.max_tool_calls, prompts);

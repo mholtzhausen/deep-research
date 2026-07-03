@@ -8,7 +8,7 @@ pub mod searxng;
 pub mod tools;
 pub mod tui;
 
-pub use agent::{build_agent, AgentPrompts, ProgressEvent, ProgressSink, ResearchAgent};
+pub use agent::{build_agent, reset_prompts, AgentPrompts, ProgressEvent, ProgressSink, ResearchAgent};
 pub use config::{
     search_provider_display_name, Config, OpenAiProvider, SearchProviderId, SearchProviderKind,
 };

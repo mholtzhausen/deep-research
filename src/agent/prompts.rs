@@ -1,3 +1,5 @@
+use crate::agent::prompt_vars::build_prompt_vars;
+use crate::config::Config;
 use crate::error::{AgentError, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,13 +42,16 @@ pub struct AgentPrompts {
     synthesize: String,
     search_limit_reached: String,
     url_read_limit_reached: String,
+    config_vars: HashMap<String, String>,
 }
 
 impl AgentPrompts {
     /// Loads prompts from the config directory, seeding bundled defaults on first run.
-    pub fn load(config_dir: &Path) -> Result<Self> {
+    pub fn load(config_dir: &Path, config: &Config, search_provider: &str) -> Result<Self> {
         let prompts_dir = ensure_layout(config_dir)?;
-        Self::read_from_dir(&prompts_dir)
+        let mut prompts = Self::read_from_dir(&prompts_dir)?;
+        prompts.config_vars = build_prompt_vars(config, search_provider);
+        Ok(prompts)
     }
 
     /// Uses bundled defaults without touching the filesystem (for tests).
@@ -55,29 +60,38 @@ impl AgentPrompts {
         Self::from_map(&defaults)
     }
 
-    pub fn preamble(&self) -> &str {
-        self.preamble.trim()
+    pub fn preamble(&self) -> String {
+        render(&self.preamble, &self.config_vars, &[])
     }
 
     pub fn budget_warning(&self, remaining: usize) -> String {
-        render(&self.budget_warning, &[("remaining", &remaining.to_string())])
+        render(
+            &self.budget_warning,
+            &self.config_vars,
+            &[("remaining", &remaining.to_string())],
+        )
     }
 
     pub fn tool_budget_dropped(&self, dropped: usize) -> String {
-        render(&self.tool_budget_dropped, &[("dropped", &dropped.to_string())])
+        render(
+            &self.tool_budget_dropped,
+            &self.config_vars,
+            &[("dropped", &dropped.to_string())],
+        )
     }
 
     pub fn tool_limits_exhausted(&self) -> String {
-        self.tool_limits_exhausted.trim().to_string()
+        render(&self.tool_limits_exhausted, &self.config_vars, &[])
     }
 
     pub fn synthesize(&self) -> String {
-        self.synthesize.trim().to_string()
+        render(&self.synthesize, &self.config_vars, &[])
     }
 
     pub fn search_limit_reached(&self, max_searches: usize) -> String {
         render(
             &self.search_limit_reached,
+            &self.config_vars,
             &[("max_searches", &max_searches.to_string())],
         )
     }
@@ -85,6 +99,7 @@ impl AgentPrompts {
     pub fn url_read_limit_reached(&self, max_url_reads: usize) -> String {
         render(
             &self.url_read_limit_reached,
+            &self.config_vars,
             &[("max_url_reads", &max_url_reads.to_string())],
         )
     }
@@ -113,6 +128,7 @@ impl AgentPrompts {
             synthesize: prompts["synthesize"].to_string(),
             search_limit_reached: prompts["search_limit_reached"].to_string(),
             url_read_limit_reached: prompts["url_read_limit_reached"].to_string(),
+            config_vars: HashMap::new(),
         }
     }
 
@@ -141,6 +157,7 @@ impl AgentPrompts {
             url_read_limit_reached: prompts
                 .remove("url_read_limit_reached")
                 .expect("checked"),
+            config_vars: HashMap::new(),
         })
     }
 }
@@ -172,11 +189,50 @@ pub fn ensure_layout(config_dir: &Path) -> Result<PathBuf> {
     Ok(prompts_dir)
 }
 
-fn render(template: &str, vars: &[(&str, &str)]) -> String {
+/// Overwrites every prompt in `{config_dir}/prompts/` with bundled defaults.
+pub fn reset_prompts(config_dir: &Path) -> Result<()> {
+    let prompts_dir = config_dir.join("prompts");
+    std::fs::create_dir_all(&prompts_dir).map_err(|e| {
+        AgentError::Config(format!(
+            "failed to create prompts directory `{}`: {e}",
+            prompts_dir.display()
+        ))
+    })?;
+
+    let bundled = bundled_prompts();
+    for name in PROMPT_NAMES {
+        let path = prompts_dir.join(format!("{name}.txt"));
+        std::fs::write(&path, bundled[name]).map_err(|e| {
+            AgentError::Config(format!(
+                "failed to reset prompt `{}`: {e}",
+                path.display()
+            ))
+        })?;
+    }
+
+    Ok(())
+}
+
+fn render(
+    template: &str,
+    config_vars: &HashMap<String, String>,
+    runtime_vars: &[(&str, &str)],
+) -> String {
     let mut out = template.to_string();
-    for (key, value) in vars {
+
+    for (key, value) in runtime_vars {
         out = out.replace(&format!("{{{key}}}"), value);
     }
+
+    let mut keys: Vec<_> = config_vars.keys().collect();
+    keys.sort_by(|left, right| right.len().cmp(&left.len()));
+
+    for key in keys {
+        if let Some(value) = config_vars.get(key) {
+            out = out.replace(&format!("{{{key}}}"), value);
+        }
+    }
+
     out.trim().to_string()
 }
 
@@ -215,7 +271,66 @@ mod tests {
         let custom = "Custom preamble for testing.";
         std::fs::write(prompts_dir.join("preamble.txt"), custom).unwrap();
 
-        let loaded = AgentPrompts::load(dir.path()).unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - searxng
+agent:
+  max_tool_calls: 20
+"#,
+        )
+        .unwrap();
+        let config = Config::load_from(&path).unwrap();
+
+        let loaded = AgentPrompts::load(dir.path(), &config, "searxng").unwrap();
         assert_eq!(loaded.preamble(), custom);
+    }
+
+    #[test]
+    fn reset_prompts_overwrites_custom_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prompts_dir = dir.path().join("prompts");
+        std::fs::create_dir_all(&prompts_dir).unwrap();
+        std::fs::write(prompts_dir.join("preamble.txt"), "custom").unwrap();
+
+        reset_prompts(dir.path()).unwrap();
+
+        let restored = std::fs::read_to_string(prompts_dir.join("preamble.txt")).unwrap();
+        assert_eq!(restored, bundled_prompt!("preamble"));
+    }
+
+    #[test]
+    fn substitutes_config_variables_in_preamble() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - searxng
+  searxng:
+    max_searches: 9
+agent:
+  max_tool_calls: 21
+  max_url_reads: 18
+"#,
+        )
+        .unwrap();
+        let config = Config::load_from(&path).unwrap();
+        let prompts = AgentPrompts::load(dir.path(), &config, "searxng").unwrap();
+        let rendered = prompts.preamble();
+
+        assert!(rendered.contains("Max Searches: 9"));
+        assert!(rendered.contains("Max Tool Calls: 21"));
+        assert!(rendered.contains("Max URL Reads: 18"));
+        assert!(!rendered.contains("{config."));
     }
 }

@@ -253,7 +253,7 @@ where
         let request = self
             .model
             .completion_request(prompt)
-            .preamble(self.prompts.preamble().to_string())
+            .preamble(self.prompts.preamble())
             .messages(prior_history)
             .tools(tool_defs)
             .tool_choice(tool_choice)
