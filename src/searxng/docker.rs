@@ -5,12 +5,14 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-pub const CONTAINER_NAME: &str = "searxng";
+pub const CONTAINER_NAME: &str = "searxng-deep-research";
 pub const CONTAINER_PORT: u16 = 8080;
 pub const DEFAULT_HOST_PORT_START: u16 = 8888;
 
 /// Keeps a foreground `docker run --rm` process alive for the app lifetime.
-/// Dropping this handle stops the container; `--rm` removes it automatically.
+/// Dropping this handle stops the container; `--rm` removes it automatically,
+/// and an explicit `docker rm -f` by name guarantees teardown even if the client
+/// process is killed without the container attaching cleanly.
 pub struct SearxngContainer {
     child: Option<Child>,
     log_thread: Option<JoinHandle<()>>,
@@ -46,6 +48,8 @@ impl SearxngContainer {
             .args([
                 "run",
                 "--rm",
+                "--name",
+                CONTAINER_NAME,
                 "--user",
                 &user,
                 "-p",
@@ -88,6 +92,10 @@ impl Drop for SearxngContainer {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // Killing the foreground `docker run` client does not always stop the
+        // container (the daemon may keep it alive). Force-remove it by name so
+        // the container is guaranteed to die with the app rather than orphan.
+        let _ = docker_output(&["rm", "-f", CONTAINER_NAME]);
         if let Some(handle) = self.log_thread.take() {
             let _ = handle.join();
         }
@@ -142,16 +150,18 @@ pub fn format_run_command(host_port: u16, data_dir: &Path, config_dir: &Path) ->
     let config = shell_quote(&config_dir.display().to_string());
     let user = host_user_spec().unwrap_or_else(|_| "?".into());
     format!(
-        "docker run --rm --user {user} -p {host_port}:{CONTAINER_PORT} \
+        "docker run --rm --name {CONTAINER_NAME} --user {user} -p {host_port}:{CONTAINER_PORT} \
          -v {data}:/var/cache/searxng/ -v {config}:/etc/searxng/ \
          docker.io/searxng/searxng:latest"
     )
 }
 
-/// Remove a leftover named container from older deep-research versions.
+/// Force-remove any existing container using our reserved name before (re)starting.
+/// A leftover container (from a previous crash or a stale run) would otherwise cause
+/// a name collision, so we kill it first.
 pub fn remove_stale_named_container(verbose: bool) {
     if verbose {
-        eprintln!("Removing stale container `{CONTAINER_NAME}` if present…");
+        eprintln!("Removing existing container `{CONTAINER_NAME}` if present…");
     }
     let _ = docker_output_logged(&["rm", "-f", CONTAINER_NAME], verbose);
 }
@@ -292,8 +302,10 @@ mod tests {
         );
         assert!(cmd.contains("docker run --rm"));
         assert!(cmd.contains("--user"));
+        // Must stay in the foreground so the container dies with the app.
         assert!(!cmd.contains(" -d "));
-        assert!(!cmd.contains("--name"));
+        // Must use a stable name so stale containers can be force-removed first.
+        assert!(cmd.contains("--name searxng-deep-research"));
         assert!(cmd.contains("-p 8888:8080"));
         assert!(cmd.contains("docker.io/searxng/searxng:latest"));
     }

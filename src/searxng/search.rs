@@ -114,8 +114,8 @@ impl SearchProvider for SearxngSearch {
 
         let response = self
             .client
-            .get(&url)
-            .query(&[
+            .post(&url)
+            .form(&[
                 ("q", query),
                 ("language", self.params.language.as_str()),
                 ("time_range", ""),

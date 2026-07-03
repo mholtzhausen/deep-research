@@ -281,6 +281,15 @@ impl SearchProvider for CachingSearchProvider {
         }
 
         let response = self.inner.search(query, limit).await?;
+
+        // Only cache non-empty result sets. Empty responses are typically transient
+        // (backend rate-limits, CAPTCHAs, or engines not yet warmed up) and caching
+        // them would poison future lookups for the whole TTL window.
+        if response.hits.is_empty() {
+            tracing::debug!(query = %query, "skipping cache write for empty search result");
+            return Ok(response);
+        }
+
         let ttl = compute_search_ttl(
             query,
             &response.hits,
@@ -457,5 +466,35 @@ mod tests {
         assert!(first.cached_until.is_none());
         assert!(second.cached_until.is_some());
         assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn caching_provider_does_not_cache_empty_results() {
+        let dir = TempDir::new().unwrap();
+        let cache = Arc::new(SearchCache::open(&dir.path().join("search.db")).unwrap());
+        let inner = Arc::new(CountingSearch {
+            calls: AtomicUsize::new(0),
+            hits: Vec::new(),
+        });
+        let provider = CachingSearchProvider::new(
+            inner.clone(),
+            cache,
+            SearchCacheConfig {
+                enabled: true,
+                min_ttl: Duration::from_secs(SEARCH_CACHE_MIN_TTL_SECS),
+                max_ttl: Duration::from_secs(SEARCH_CACHE_MAX_TTL_SECS),
+            },
+            "serp",
+        );
+
+        let first = provider.search("rust async", 5).await.unwrap();
+        let second = provider.search("rust async", 5).await.unwrap();
+
+        // Empty results must never be cached, so the inner provider is hit every time
+        // and no `cached_until` marker is ever returned.
+        assert!(first.hits.is_empty());
+        assert!(first.cached_until.is_none());
+        assert!(second.cached_until.is_none());
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
     }
 }
