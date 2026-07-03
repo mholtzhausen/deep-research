@@ -26,6 +26,8 @@ pub struct OpenAiSection {
     pub api_key: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default = "default_openai_provider")]
+    pub provider: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +150,7 @@ impl Default for OpenAiSection {
             base_url: default_openai_base_url(),
             api_key: String::new(),
             model: String::new(),
+            provider: default_openai_provider(),
         }
     }
 }
@@ -278,6 +281,10 @@ impl Default for FileConfig {
 
 fn default_openai_base_url() -> String {
     "http://localhost:1234/v1".to_string()
+}
+
+fn default_openai_provider() -> String {
+    "openai".to_string()
 }
 
 fn default_search_providers() -> Vec<String> {

@@ -18,7 +18,13 @@ pub enum ProgressEvent {
     },
     SearchProvider {
         name: String,
+        max_search_results: usize,
+        max_searches: usize,
     },
+    ModelLoadStarted {
+        model: String,
+    },
+    ModelLoadFinished,
     SearchFinished {
         query: String,
         hits: Vec<SearchHit>,
@@ -313,6 +319,15 @@ impl Progress {
                 let _ = writeln!(io::stderr(), "Limit: {limit}");
             }
             ProgressEvent::SearchProvider { .. } => {}
+            ProgressEvent::ModelLoadStarted { model } => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "Loading model {model} (this may take several minutes)..."
+                );
+            }
+            ProgressEvent::ModelLoadFinished => {
+                let _ = writeln!(io::stderr(), "Model loaded.");
+            }
             ProgressEvent::SearchFinished { .. } => self.emit_search_stderr_from_event(event),
             ProgressEvent::FetchStarted { url } => {
                 self.section("Reading");

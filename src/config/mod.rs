@@ -7,6 +7,29 @@ use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenAiProvider {
+    OpenAi,
+    Lms,
+}
+
+impl OpenAiProvider {
+    /// Resolves `openai.provider` from config. Unknown or empty values default to OpenAI.
+    pub fn resolve(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "lms" => Self::Lms,
+            _ => Self::OpenAi,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Lms => "lms",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchProviderId {
     Searxng,
     Brave,
@@ -156,6 +179,7 @@ pub struct Config {
     pub openai_base_url: String,
     pub openai_api_key: String,
     pub openai_model: String,
+    pub openai_provider: OpenAiProvider,
     pub search: SearchConfig,
     pub max_tool_calls: usize,
     pub max_url_reads: usize,
@@ -224,6 +248,7 @@ impl Config {
             openai_base_url: file.openai.base_url,
             openai_api_key: file.openai.api_key,
             openai_model: file.openai.model,
+            openai_provider: OpenAiProvider::resolve(&file.openai.provider),
             search,
             max_tool_calls: file.agent.max_tool_calls,
             max_url_reads: file.agent.max_url_reads,
@@ -479,6 +504,61 @@ fn validate_url_error_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_openai_provider() {
+        assert_eq!(OpenAiProvider::resolve("openai"), OpenAiProvider::OpenAi);
+        assert_eq!(OpenAiProvider::resolve("lms"), OpenAiProvider::Lms);
+        assert_eq!(OpenAiProvider::resolve("LMS"), OpenAiProvider::Lms);
+        assert_eq!(OpenAiProvider::resolve(""), OpenAiProvider::OpenAi);
+        assert_eq!(OpenAiProvider::resolve("anthropic"), OpenAiProvider::OpenAi);
+    }
+
+    #[test]
+    fn loads_lms_provider_from_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+  provider: lms
+search:
+  providers:
+    - searxng
+agent:
+  max_tool_calls: 20
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.openai_provider, OpenAiProvider::Lms);
+    }
+
+    #[test]
+    fn defaults_invalid_openai_provider_to_openai() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+  provider: bogus
+search:
+  providers:
+    - searxng
+agent:
+  max_tool_calls: 20
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.openai_provider, OpenAiProvider::OpenAi);
+    }
 
     #[test]
     fn parses_search_provider() {

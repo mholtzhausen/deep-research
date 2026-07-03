@@ -86,6 +86,9 @@ pub struct App {
     question: String,
     limits: ResearchLimits,
     search_provider: Option<String>,
+    model_loading: bool,
+    loading_model: Option<String>,
+    spinner_frame: usize,
     phase: Phase,
     status: String,
     activity_log: Vec<Line<'static>>,
@@ -112,6 +115,9 @@ impl App {
             question,
             limits,
             search_provider: None,
+            model_loading: false,
+            loading_model: None,
+            spinner_frame: 0,
             phase: Phase::Running,
             status: "Starting research…".to_string(),
             activity_log: Vec::new(),
@@ -172,8 +178,28 @@ impl App {
                 self.pending_query = Some(query.clone());
                 self.push_activity(format!("Search: {query} (limit {limit})"));
             }
-            ProgressEvent::SearchProvider { name } => {
+            ProgressEvent::SearchProvider {
+                name,
+                max_search_results,
+                max_searches,
+            } => {
                 self.search_provider = Some(name);
+                self.limits.max_search_results = max_search_results;
+                self.limits.max_searches = max_searches;
+            }
+            ProgressEvent::ModelLoadStarted { model } => {
+                self.model_loading = true;
+                self.loading_model = Some(model);
+                self.status = "Loading model…".to_string();
+                self.push_activity(
+                    "Loading local model (this may take several minutes)…".to_string(),
+                );
+            }
+            ProgressEvent::ModelLoadFinished => {
+                self.model_loading = false;
+                self.loading_model = None;
+                self.status = "Starting research…".to_string();
+                self.push_activity("Model loaded.".to_string());
             }
             ProgressEvent::SearchFinished {
                 query,
@@ -684,6 +710,26 @@ fn panel_layout(frame_area: Rect) -> PanelLayout {
     }
 }
 
+fn spinner_char(frame: usize) -> char {
+    const FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    FRAMES[frame % FRAMES.len()]
+}
+
+fn status_line(app: &App) -> String {
+    if app.model_loading {
+        let model = app
+            .loading_model
+            .as_deref()
+            .unwrap_or("<unknown>");
+        format!(
+            "Loading model {model} (this may take several minutes) {}",
+            spinner_char(app.spinner_frame)
+        )
+    } else {
+        app.status.clone()
+    }
+}
+
 fn draw_ui(frame: &mut ratatui::Frame, app: &mut App, links: &mut Vec<OverlayLink>) {
     let layout = panel_layout(frame.area());
 
@@ -748,7 +794,7 @@ fn draw_ui(frame: &mut ratatui::Frame, app: &mut App, links: &mut Vec<OverlayLin
                 accent,
             ),
         ]),
-        Line::from(app.status.as_str()),
+        Line::from(status_line(app)),
     ])
     .block(status_block);
     frame.render_widget(status, chunks[0]);
@@ -950,6 +996,10 @@ pub fn run(
 
     let result = (|| -> io::Result<()> {
         loop {
+            if app.model_loading {
+                app.spinner_frame = app.spinner_frame.wrapping_add(1);
+            }
+
             terminal.draw(|f| {
                 layout = panel_layout(f.area());
                 draw_ui(f, &mut app, &mut overlay_links);

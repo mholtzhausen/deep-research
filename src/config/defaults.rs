@@ -5,6 +5,7 @@ openai:
   base_url: http://localhost:1234/v1
   api_key: ""
   model: "" # required — set your model name
+  provider: openai # [ lms, openai ]
 
 search:
   providers:

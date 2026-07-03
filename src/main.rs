@@ -1,5 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use deep_research::{build_agent, Config, ProgressEvent, ProgressSink, SearchProviderId};
+use deep_research::{
+    build_agent, lms, Config, OpenAiProvider, ProgressEvent, ProgressSink, SearchProviderId,
+};
 use futures::FutureExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -205,6 +207,15 @@ async fn run_quiet(
     question: &str,
     flags: &QueryFlags,
 ) -> deep_research::Result<()> {
+    if config.openai_provider == OpenAiProvider::Lms {
+        eprintln!(
+            "Loading model {} (this may take several minutes)...",
+            config.openai_model
+        );
+        lms::load_model(config).await?;
+        eprintln!("Model loaded.");
+    }
+
     let (mut agent, _, _searxng) = build_agent(config, flags.verbose).await?;
     agent.set_verbose(false);
     let answer = agent.run(question).await?;
@@ -223,12 +234,16 @@ async fn run_tui(
     question: &str,
     flags: &QueryFlags,
 ) -> deep_research::Result<()> {
-    let (mut agent, search_provider, _searxng) = build_agent(config, flags.verbose).await?;
-
     let (tx, rx) = mpsc::channel();
     let question_owned = question.to_string();
 
-    let (max_search_results, max_searches) = config.search.limits_for_label(search_provider);
+    let first_provider = config
+        .search
+        .providers
+        .first()
+        .map(|id| id.as_str())
+        .unwrap_or("searxng");
+    let (max_search_results, max_searches) = config.search.limits_for_label(first_provider);
     let limits = deep_research::tui::ResearchLimits {
         max_search_results,
         max_searches,
@@ -236,8 +251,33 @@ async fn run_tui(
     };
 
     let tui_handle = std::thread::spawn(move || deep_research::tui::run(rx, question_owned, limits));
+
+    if config.openai_provider == OpenAiProvider::Lms {
+        let _ = tx.send(ProgressEvent::ModelLoadStarted {
+            model: config.openai_model.clone(),
+        });
+        if let Err(e) = lms::load_model(config).await {
+            let message = e.to_string();
+            let _ = tx.send(ProgressEvent::Error {
+                message: message.clone(),
+            });
+            let _ = tx.send(ProgressEvent::Fatal { message });
+            let tui_outcome = tui_handle
+                .join()
+                .map_err(|_| deep_research::AgentError::Output("TUI thread panicked".into()))?
+                .map_err(|e| deep_research::AgentError::Output(format!("TUI error: {e}")))?;
+            let _ = tui_outcome;
+            return Err(e);
+        }
+        let _ = tx.send(ProgressEvent::ModelLoadFinished);
+    }
+
+    let (mut agent, search_provider, _searxng) = build_agent(config, flags.verbose).await?;
+    let (max_search_results, max_searches) = config.search.limits_for_label(search_provider);
     let _ = tx.send(ProgressEvent::SearchProvider {
         name: deep_research::search_provider_display_name(search_provider).to_string(),
+        max_search_results,
+        max_searches,
     });
     agent.set_progress_sink(ProgressSink::Channel(tx.clone()));
 
