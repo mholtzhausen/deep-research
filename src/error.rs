@@ -20,6 +20,9 @@ pub enum AgentError {
     #[error("cache error: {0}")]
     Cache(String),
 
+    #[error("output error: {0}")]
+    Output(String),
+
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 

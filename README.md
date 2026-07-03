@@ -10,6 +10,7 @@ A Rust deep-research agent with explicit `max_tool_calls` budgeting, built on [r
 - `web_search` via Brave or Serper
 - SQLite-backed search result cache (`~/.config/deep-research/cache/search.db`)
 - `fetch_url` with HTML-to-text extraction
+- Markdown answer export via `--output-file`
 
 ## Setup
 
@@ -61,6 +62,12 @@ cargo run -- \
   --max-tool-calls 15 \
   --search-provider brave \
   "Your research question"
+```
+
+Write the answer to a markdown file (creates parent directories; if the file already exists, a UTC timestamp is inserted before the extension):
+
+```bash
+cargo run -- --output-file research.md "Your research question"
 ```
 
 ## Architecture

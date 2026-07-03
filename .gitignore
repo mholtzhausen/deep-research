@@ -2,6 +2,9 @@
 /target/
 **/*.rs.bk
 
+# Debug outputs
+outputs/*
+
 # Editor / IDE
 .idea/
 .vscode/

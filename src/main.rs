@@ -44,6 +44,10 @@ struct Args {
   /// Suppress progress output (searches, reads, thinking)
   #[arg(long)]
   quiet: bool,
+
+  /// Write the answer to this file (markdown). If the file exists, a timestamp is appended to the name.
+  #[arg(long)]
+  output_file: Option<std::path::PathBuf>,
 }
 
 #[tokio::main]
@@ -66,6 +70,14 @@ async fn main() -> deep_research::Result<()> {
     let mut agent = build_agent(&config)?;
     agent.set_verbose(!args.quiet);
     let answer = agent.run(&args.question).await?;
+
+    if let Some(path) = &args.output_file {
+        let written =
+            deep_research::output::write_markdown_output(path, &args.question, &answer)?;
+        if !args.quiet {
+            eprintln!("Wrote answer to {}", written.display());
+        }
+    }
 
     if args.quiet {
         println!("{answer}");

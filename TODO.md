@@ -5,7 +5,7 @@
   - [x] Set min cache timemout constant
   - [x] Set max cache timemout constant
   - [x] Dynamic Cache timeout based on search results
-- [ ] Outputs written to a file if --output-file is provided, in markdown format. If the file already exists, postfix a timestamp to the filename.
+- [x] Outputs written to a file if --output-file is provided, in markdown format. If the file already exists, postfix a timestamp to the filename.
 - [ ] If --tui is supplied, use a rattatui TUI to display the results. While the process is running, the tui should show what search is currently being performed or url being read, content should be formatted and shown in a light gray scrollable area. When the process is complete, the tui should show markdown formatted results in a scrollable area with a separate section displaying the searches performed and the urls read.
 - [ ] Cache Site Content (~/.config/deep-research/cache/content.db sqlite database)
   - [ ] Dynamic Cache timeout based on site content
