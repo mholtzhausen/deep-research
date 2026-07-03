@@ -1,5 +1,5 @@
 use crate::agent::budget::{calls_to_execute, remaining, should_soft_warn};
-use crate::agent::progress::Progress;
+use crate::agent::progress::{Progress, ProgressSink};
 use crate::error::{AgentError, Result};
 use futures::stream::{FuturesUnordered, StreamExt};
 use rig::completion::{
@@ -55,6 +55,10 @@ where
 
     pub fn set_verbose(&mut self, verbose: bool) {
         self.progress = Progress::new(verbose);
+    }
+
+    pub fn set_progress_sink(&mut self, sink: ProgressSink) {
+        self.progress = Progress::with_sink(sink);
     }
 
     pub async fn run(&mut self, question: &str) -> Result<String> {
@@ -186,7 +190,7 @@ where
         for call in calls {
             let toolset = Arc::clone(&self.toolset);
             let call = call.clone();
-            let progress = self.progress;
+            let progress = self.progress.clone();
             progress.tool_started(&call);
 
             futures.push(async move {
@@ -198,7 +202,7 @@ where
                     .await
                     .unwrap_or_else(|e| format!("tool error: {e}"));
 
-                progress.tool_finished(&name, &output);
+                progress.tool_finished(&call, &output);
 
                 Message::tool_result_with_call_id(
                     call.id.clone(),

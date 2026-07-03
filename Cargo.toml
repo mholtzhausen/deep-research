@@ -23,6 +23,10 @@ url = "2"
 pdf-extract = "0.12"
 rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ratatui = "0.29"
+crossterm = "0.28"
+pulldown-cmark = "0.12"
+textwrap = "0.16"
 
 [dev-dependencies]
 wiremock = "0.6"

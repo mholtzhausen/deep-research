@@ -2,8 +2,9 @@
 /target/
 **/*.rs.bk
 
-# Debug outputs
-outputs/*
+# Dev outputs
+outputs/
+tmp/
 
 # Editor / IDE
 .idea/

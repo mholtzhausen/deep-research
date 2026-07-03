@@ -10,7 +10,8 @@ A Rust deep-research agent with explicit `max_tool_calls` budgeting, built on [r
 - `web_search` via Brave or Serper
 - SQLite-backed search result cache (`~/.config/deep-research/cache/search.db`)
 - `fetch_url` with HTML-to-text extraction
-- Markdown answer export via `--output-file`
+- Interactive TUI (ratatui) for live progress and results; use `--quiet` for plain stdout
+- Markdown answer export via `--output-file` or `Ctrl+S` in the TUI
 
 ## Setup
 
@@ -53,6 +54,17 @@ Works with LM Studio, vLLM, llama.cpp server, Ollama OpenAI shim, and other `/v1
 ```bash
 cargo run -- "What are the latest developments in Rust async runtimes?"
 ```
+
+By default, deep-research opens an interactive TUI showing live search/read activity and the final answer. Use `--quiet` for non-interactive stdout output (e.g. scripts).
+
+### TUI controls
+
+| Key | Action |
+|---|---|
+| `↑` / `↓` or `j` / `k` | Scroll main content (activity while running, answer when done) |
+| `Shift+J` / `Shift+K` | Scroll sources panel (searches and URLs read) |
+| `Esc` | Exit confirmation; press `Esc` again to quit |
+| `Ctrl+S` | Save results to a markdown file (after research completes) |
 
 CLI overrides:
 
