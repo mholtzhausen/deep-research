@@ -32,24 +32,33 @@ cp config.example.yml ~/.config/deep-research/config.yml
 | `openai.base_url` | OpenAI-compatible endpoint | `http://localhost:1234/v1` |
 | `openai.api_key` | API key (dummy ok for local) | empty |
 | `openai.model` | Model name | **required** |
-| `searxng.prefer_searxng` | Prefer local SearXNG over API search providers | `true` |
-| `searxng.startup_timeout_secs` | Wait for SearXNG `/healthz` before fallback | `30` |
-| `searxng.max_search_results` | Max results per SearXNG query | `10` |
-| `searxng.max_searches` | Max searches when using SearXNG (reserved) | `10` |
-| `search.provider` | Fallback: `brave`, `serp`, or `serper` | `serp` |
-| `search.brave_api_key` | Brave Search API key | — |
-| `search.serp_api_key` | SerpAPI key | — |
-| `search.serper_api_key` | Serper API key | — |
+| `search.providers` | Search providers tried in order (`searxng`, `brave`, `serp`, `serper`) | `searxng`, `serp` |
+| `search.searxng.host` | Remote SearXNG base URL (skips local Docker when set) | empty |
+| `search.searxng.startup_timeout_secs` | Wait for SearXNG `/healthz` before trying next provider | `30` |
+| `search.searxng.max_search_results` | Max results per SearXNG query | `10` |
+| `search.searxng.max_searches` | Max `web_search` calls per run when using SearXNG | `10` |
+| `search.brave.api_key` | Brave Search API key | — |
+| `search.brave.max_search_results` | Max results per Brave query | `10` |
+| `search.brave.max_searches` | Max `web_search` calls per run when using Brave | `10` |
+| `search.serp.api_key` | SerpAPI key | — |
+| `search.serp.max_search_results` | Max results per SerpAPI query | `10` |
+| `search.serp.max_searches` | Max `web_search` calls per run when using SerpAPI | `10` |
+| `search.serper.api_key` | Serper API key | — |
+| `search.serper.max_search_results` | Max results per Serper query | `10` |
+| `search.serper.max_searches` | Max `web_search` calls per run when using Serper | `10` |
 | `agent.max_tool_calls` | Hard tool-call budget | `20` |
+| `agent.max_url_reads` | Max `fetch_url` calls per run | `20` |
 | `fetch.timeout_secs` | Per-fetch timeout | `30` |
 | `fetch.max_bytes` | Max fetch body size | `2000000` |
 | `cache.search.enabled` | Cache web search results | `true` |
 | `cache.search.min_ttl_secs` | Minimum search cache TTL (seconds) | `900` (15 min) |
 | `cache.search.max_ttl_secs` | Maximum search cache TTL (seconds) | `86400` (24 h) |
 
+`max_searches` and `max_url_reads` are enforced per run inside the agent loop: once the cap is reached the corresponding tool calls are rejected with a note back to the model so it synthesizes from what it already has. `max_searches` is taken from whichever provider is active for the run. These caps are independent of the shared `agent.max_tool_calls` budget.
+
 Search cache TTL is computed per query from result coverage and freshness keywords, then clamped between min and max. Cache files live under `{config_dir}/cache/search.db` (alongside `config.yml`).
 
-When `searxng.prefer_searxng` is `true`, deep-research tries to use a local SearXNG instance via Docker. On first run it creates `{config_dir}/searxng/data/` and `{config_dir}/searxng/config/` owned by your user, copies bundled `settings.yml` into the config directory if missing, and starts a foreground `docker run --rm --user <uid>:<gid>` container mapped to the first available port from `8888`. The container runs for the lifetime of the research session and is stopped and removed automatically when deep-research exits (including on error). Use `deep-research search` to start SearXNG alone; it prints the web UI URL to the terminal. It polls `http://127.0.0.1:<port>/healthz` until ready or `searxng.startup_timeout_secs` elapses. Search query parameters (`language`, `safesearch`, etc.) are read from the deployed SearXNG `settings.yml`, not from deep-research config. If SearXNG is unavailable and no fallback search API keys are configured, the program exits with an error.
+When `searxng` appears in `search.providers`, deep-research tries it first (in list order). If `search.searxng.host` is set, that remote instance is used and no local Docker container is started. Otherwise it starts a local SearXNG instance via Docker: on first run it creates `{config_dir}/searxng/data/` and `{config_dir}/searxng/config/` owned by your user, copies bundled `settings.yml` into the config directory if missing, and runs a foreground `docker run --rm --user <uid>:<gid>` container mapped to the first available port from `8888`. The container runs for the lifetime of the research session and is stopped automatically when deep-research exits. Use `deep-research search` to start SearXNG alone; if `search.searxng.host` is set, that command prints the host URL and exits. Otherwise it prints the web UI URL and waits for Esc or Ctrl+C. It polls `/healthz` until ready or `search.searxng.startup_timeout_secs` elapses, then tries the next provider in `search.providers`. Search query parameters (`language`, `safesearch`, etc.) for local Docker are read from the deployed SearXNG `settings.yml`; remote hosts use defaults. If no provider in the list is available, the program exits with an error.
 
 Use `--config /path/to/config.yml` to load a non-default config file.
 

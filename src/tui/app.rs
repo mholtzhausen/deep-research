@@ -71,12 +71,20 @@ enum Overlay {
     SavePrompt,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ResearchLimits {
+    pub max_search_results: usize,
+    pub max_searches: usize,
+    pub max_url_reads: usize,
+}
+
 pub struct TuiOutcome {
     pub saved_path: Option<PathBuf>,
 }
 
 pub struct App {
     question: String,
+    limits: ResearchLimits,
     search_provider: Option<String>,
     phase: Phase,
     status: String,
@@ -99,9 +107,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(question: String) -> Self {
+    pub fn new(question: String, limits: ResearchLimits) -> Self {
         Self {
             question,
+            limits,
             search_provider: None,
             phase: Phase::Running,
             status: "Starting research…".to_string(),
@@ -133,6 +142,18 @@ impl App {
             text.into(),
             Style::default().fg(Color::DarkGray),
         )));
+    }
+
+    fn search_count(&self) -> usize {
+        self.searches.len() + usize::from(self.pending_query.is_some())
+    }
+
+    fn url_failed_count(&self) -> usize {
+        self.urls.iter().filter(|u| u.error.is_some()).count()
+    }
+
+    fn url_success_count(&self) -> usize {
+        self.urls.iter().filter(|u| u.error.is_none()).count()
     }
 
     fn handle_event(&mut self, event: ProgressEvent) {
@@ -259,6 +280,13 @@ impl App {
             ProgressEvent::Error { message } => {
                 self.push_activity(format!("Error: {message}"));
                 self.status = format!("Error: {message}");
+            }
+            ProgressEvent::Fatal { message } => {
+                // Force a clean shutdown so the terminal is restored before the caller
+                // reports the failure on the normal screen.
+                self.push_activity(format!("Fatal error: {message}"));
+                self.status = format!("Fatal error: {message}");
+                self.should_quit = true;
             }
         }
     }
@@ -689,12 +717,38 @@ fn draw_ui(frame: &mut ratatui::Frame, app: &mut App, links: &mut Vec<OverlayLin
         .search_provider
         .as_deref()
         .unwrap_or("connecting…");
+
+    // Numeric values share the accent colour of the search provider; failed/successful read
+    // counts are colour-coded so the reliability of the run is visible at a glance.
+    let label = Style::default().fg(Color::DarkGray);
+    let accent = Style::default().fg(Color::LightBlue);
+    let provider_style = accent.add_modifier(Modifier::BOLD);
+    let failed_reads = app.url_failed_count();
+    let successful_reads = app.url_success_count();
+    let total_reads = failed_reads + successful_reads;
+
     let status = Paragraph::new(vec![
         Line::from(vec![
-            Span::styled("Search: ", Style::default().fg(Color::DarkGray)),
+            Span::styled("Search: ", label),
+            Span::styled(provider_label.to_string(), provider_style),
+            Span::styled(" | max results: ", label),
+            Span::styled(app.limits.max_search_results.to_string(), accent),
+            Span::styled(" | searches: ", label),
             Span::styled(
-                provider_label,
-                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                format!("{}/{}", app.search_count(), app.limits.max_searches),
+                accent,
+            ),
+            Span::styled(" | read: ", label),
+            Span::styled(failed_reads.to_string(), Style::default().fg(Color::Red)),
+            Span::styled(" + ", label),
+            Span::styled(
+                successful_reads.to_string(),
+                Style::default().fg(Color::Green),
+            ),
+            Span::styled(" = ", label),
+            Span::styled(
+                format!("{}/{}", total_reads, app.limits.max_url_reads),
+                accent,
             ),
         ]),
         Line::from(app.status.as_str()),
@@ -879,12 +933,13 @@ impl Drop for TerminalGuard {
 pub fn run(
     rx: Receiver<ProgressEvent>,
     question: String,
+    limits: ResearchLimits,
 ) -> io::Result<TuiOutcome> {
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new(question);
+    let mut app = App::new(question, limits);
     let mut saved_path = None;
     let mut layout = PanelLayout {
         content_area: Rect::default(),

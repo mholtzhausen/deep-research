@@ -76,12 +76,24 @@ impl FetchUrlTool {
         };
 
         let mut output = format!("Source: {url}\nFormat: {format}\n\n{text}");
-        if output.len() > MAX_TEXT_CHARS {
-            output.truncate(MAX_TEXT_CHARS);
+        if truncate_to_chars(&mut output, MAX_TEXT_CHARS) {
             output.push_str("\n\n[truncated]");
         }
 
         Ok(output)
+    }
+}
+
+/// Truncates `s` to at most `max_chars` Unicode scalar values, always cutting on a
+/// UTF-8 char boundary. Returns `true` when the string was shortened. Using a byte
+/// index from `char_indices` guarantees `String::truncate` never panics on multi-byte text.
+fn truncate_to_chars(s: &mut String, max_chars: usize) -> bool {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => {
+            s.truncate(byte_idx);
+            true
+        }
+        None => false,
     }
 }
 
@@ -195,6 +207,23 @@ mod tests {
     fn rejects_non_http_schemes() {
         assert!(FetchUrlTool::validate_url("file:///etc/passwd").is_err());
         assert!(FetchUrlTool::validate_url("https://example.com").is_ok());
+    }
+
+    #[test]
+    fn truncate_to_chars_respects_char_boundaries() {
+        // Multi-byte characters must not cause a mid-codepoint panic.
+        let mut s = "é".repeat(10);
+        let truncated = truncate_to_chars(&mut s, 4);
+        assert!(truncated);
+        assert_eq!(s.chars().count(), 4);
+        assert_eq!(s, "éééé");
+    }
+
+    #[test]
+    fn truncate_to_chars_leaves_short_strings() {
+        let mut s = "hello".to_string();
+        assert!(!truncate_to_chars(&mut s, 8));
+        assert_eq!(s, "hello");
     }
 
     #[test]

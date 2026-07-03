@@ -8,8 +8,6 @@ pub struct FileConfig {
     #[serde(default)]
     pub openai: OpenAiSection,
     #[serde(default)]
-    pub searxng: SearxngSection,
-    #[serde(default)]
     pub search: SearchSection,
     #[serde(default)]
     pub agent: AgentSection,
@@ -30,33 +28,47 @@ pub struct OpenAiSection {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SearxngSection {
-    #[serde(default = "default_prefer_searxng")]
-    pub prefer_searxng: bool,
+pub struct SearchSection {
+    #[serde(default = "default_search_providers")]
+    pub providers: Vec<String>,
+    #[serde(default)]
+    pub searxng: SearxngProviderSection,
+    #[serde(default)]
+    pub brave: ApiProviderSection,
+    #[serde(default)]
+    pub serp: ApiProviderSection,
+    #[serde(default)]
+    pub serper: ApiProviderSection,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearxngProviderSection {
+    #[serde(default)]
+    pub host: String,
     #[serde(default = "default_searxng_startup_timeout_secs")]
     pub startup_timeout_secs: u64,
-    #[serde(default = "default_searxng_max_search_results")]
+    #[serde(default = "default_max_search_results")]
     pub max_search_results: usize,
-    #[serde(default = "default_searxng_max_searches")]
+    #[serde(default = "default_max_searches")]
     pub max_searches: usize,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SearchSection {
-    #[serde(default = "default_search_provider")]
-    pub provider: String,
+pub struct ApiProviderSection {
     #[serde(default)]
-    pub brave_api_key: String,
-    #[serde(default)]
-    pub serp_api_key: String,
-    #[serde(default)]
-    pub serper_api_key: String,
+    pub api_key: String,
+    #[serde(default = "default_max_search_results")]
+    pub max_search_results: usize,
+    #[serde(default = "default_max_searches")]
+    pub max_searches: usize,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct AgentSection {
     #[serde(default = "default_max_tool_calls")]
     pub max_tool_calls: usize,
+    #[serde(default = "default_max_url_reads")]
+    pub max_url_reads: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,24 +105,35 @@ impl Default for OpenAiSection {
     }
 }
 
-impl Default for SearxngSection {
+impl Default for SearchSection {
     fn default() -> Self {
         Self {
-            prefer_searxng: default_prefer_searxng(),
-            startup_timeout_secs: default_searxng_startup_timeout_secs(),
-            max_search_results: default_searxng_max_search_results(),
-            max_searches: default_searxng_max_searches(),
+            providers: default_search_providers(),
+            searxng: SearxngProviderSection::default(),
+            brave: ApiProviderSection::default(),
+            serp: ApiProviderSection::default(),
+            serper: ApiProviderSection::default(),
         }
     }
 }
 
-impl Default for SearchSection {
+impl Default for SearxngProviderSection {
     fn default() -> Self {
         Self {
-            provider: default_search_provider(),
-            brave_api_key: String::new(),
-            serp_api_key: String::new(),
-            serper_api_key: String::new(),
+            host: String::new(),
+            startup_timeout_secs: default_searxng_startup_timeout_secs(),
+            max_search_results: default_max_search_results(),
+            max_searches: default_max_searches(),
+        }
+    }
+}
+
+impl Default for ApiProviderSection {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            max_search_results: default_max_search_results(),
+            max_searches: default_max_searches(),
         }
     }
 }
@@ -119,6 +142,7 @@ impl Default for AgentSection {
     fn default() -> Self {
         Self {
             max_tool_calls: default_max_tool_calls(),
+            max_url_reads: default_max_url_reads(),
         }
     }
 }
@@ -154,7 +178,6 @@ impl Default for FileConfig {
     fn default() -> Self {
         Self {
             openai: OpenAiSection::default(),
-            searxng: SearxngSection::default(),
             search: SearchSection::default(),
             agent: AgentSection::default(),
             fetch: FetchSection::default(),
@@ -167,27 +190,27 @@ fn default_openai_base_url() -> String {
     "http://localhost:1234/v1".to_string()
 }
 
-fn default_prefer_searxng() -> bool {
-    true
+fn default_search_providers() -> Vec<String> {
+    vec!["searxng".to_string(), "serp".to_string()]
 }
 
 fn default_searxng_startup_timeout_secs() -> u64 {
     30
 }
 
-fn default_searxng_max_search_results() -> usize {
+fn default_max_search_results() -> usize {
     10
 }
 
-fn default_searxng_max_searches() -> usize {
+fn default_max_searches() -> usize {
     10
-}
-
-fn default_search_provider() -> String {
-    "serp".to_string()
 }
 
 fn default_max_tool_calls() -> usize {
+    20
+}
+
+fn default_max_url_reads() -> usize {
     20
 }
 
@@ -269,7 +292,7 @@ pub fn read_file_config(path: &Path) -> Result<FileConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, SearchProviderId};
     use tempfile::TempDir;
 
     fn write_config(dir: &TempDir, contents: &str) -> PathBuf {
@@ -302,8 +325,10 @@ openai:
   api_key: test-key
   model: test-model
 search:
-  provider: serper
-  serper_api_key: serper-key
+  providers:
+    - serper
+  serper:
+    api_key: serper-key
 agent:
   max_tool_calls: 15
 fetch:
@@ -317,8 +342,8 @@ fetch:
         assert_eq!(config.openai_base_url, "http://example.com/v1");
         assert_eq!(config.openai_api_key, "test-key");
         assert_eq!(config.openai_model, "test-model");
-        assert_eq!(config.search_provider, crate::config::SearchProviderKind::Serper);
-        assert_eq!(config.serper_api_key.as_deref(), Some("serper-key"));
+        assert_eq!(config.search.providers, vec![SearchProviderId::Serper]);
+        assert_eq!(config.search.serper.api_key.as_deref(), Some("serper-key"));
         assert_eq!(config.max_tool_calls, 15);
         assert_eq!(config.fetch_timeout, std::time::Duration::from_secs(45));
         assert_eq!(config.fetch_max_bytes, 1_000_000);
@@ -333,8 +358,10 @@ fetch:
 openai:
   model: ""
 search:
-  provider: serp
-  serp_api_key: key
+  providers:
+    - serp
+  serp:
+    api_key: key
 "#,
         );
 
@@ -344,22 +371,20 @@ search:
     }
 
     #[test]
-    fn provider_key_validation() {
+    fn rejects_empty_providers_list() {
         let dir = TempDir::new().unwrap();
         let path = write_config(
             &dir,
             r#"
 openai:
   model: test-model
-searxng:
-  prefer_searxng: false
 search:
-  provider: brave
+  providers: []
 "#,
         );
 
         let err = Config::load_from(&path).unwrap_err().to_string();
-        assert!(err.contains("brave_api_key"));
+        assert!(err.contains("search.providers"));
     }
 
     #[test]
@@ -371,9 +396,12 @@ search:
 openai:
   model: file-model
 search:
-  provider: serp
-  serp_api_key: key
-  serper_api_key: serper-key
+  providers:
+    - serp
+  serp:
+    api_key: key
+  serper:
+    api_key: serper-key
 agent:
   max_tool_calls: 20
 "#,
@@ -384,12 +412,12 @@ agent:
             .with_overrides(
                 Some("cli-model".to_string()),
                 Some(10),
-                Some(crate::config::SearchProviderKind::Serper),
+                Some(SearchProviderId::Serper),
             )
             .unwrap();
 
         assert_eq!(config.openai_model, "cli-model");
         assert_eq!(config.max_tool_calls, 10);
-        assert_eq!(config.search_provider, crate::config::SearchProviderKind::Serper);
+        assert_eq!(config.search.providers, vec![SearchProviderId::Serper]);
     }
 }

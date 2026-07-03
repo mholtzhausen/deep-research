@@ -21,11 +21,18 @@ enum LoopState {
     Done(String),
 }
 
+const WEB_SEARCH_TOOL: &str = "web_search";
+const FETCH_URL_TOOL: &str = "fetch_url";
+
 pub struct ResearchAgent<M> {
     model: M,
     toolset: Arc<ToolSet>,
     max_tool_calls: usize,
     tool_calls_used: usize,
+    max_searches: usize,
+    searches_used: usize,
+    max_url_reads: usize,
+    url_reads_used: usize,
     history: Vec<Message>,
     preamble: String,
     soft_warn_sent: bool,
@@ -46,11 +53,31 @@ where
             toolset: Arc::new(toolset),
             max_tool_calls,
             tool_calls_used: 0,
+            max_searches: usize::MAX,
+            searches_used: 0,
+            max_url_reads: usize::MAX,
+            url_reads_used: 0,
             history: Vec::new(),
             preamble: DEFAULT_PREAMBLE.to_string(),
             soft_warn_sent: false,
             progress: Progress::new(verbose),
         }
+    }
+
+    /// Caps how many `web_search` and `fetch_url` calls the agent may dispatch over the
+    /// whole run, independently of the shared `max_tool_calls` budget. Values of `0` are
+    /// treated as "unlimited" so callers can opt out per tool type.
+    pub fn set_tool_limits(&mut self, max_searches: usize, max_url_reads: usize) {
+        self.max_searches = if max_searches == 0 {
+            usize::MAX
+        } else {
+            max_searches
+        };
+        self.max_url_reads = if max_url_reads == 0 {
+            usize::MAX
+        } else {
+            max_url_reads
+        };
     }
 
     pub fn set_verbose(&mut self, verbose: bool) {
@@ -110,18 +137,71 @@ where
             return Ok(LoopState::Synthesizing);
         }
 
-        self.tool_calls_used += execute_count;
-
-        let selected: Vec<ToolCall> = calls[..execute_count].to_vec();
+        let selected = &calls[..execute_count];
         let dropped = calls.len() - execute_count;
 
-        let result_messages = self.execute_concurrent(&selected).await?;
+        // Partition the tool-budget-approved calls into ones we actually dispatch and ones
+        // rejected because a per-tool-type limit (searches / url reads) is exhausted. Each
+        // rejected call still gets a tool_result so the model can adapt instead of looping.
+        let mut to_run: Vec<ToolCall> = Vec::new();
+        let mut limit_messages: Vec<Message> = Vec::new();
+
+        for call in selected {
+            match call.function.name.as_str() {
+                WEB_SEARCH_TOOL if self.searches_used >= self.max_searches => {
+                    limit_messages.push(limit_reached_message(
+                        call,
+                        &format!(
+                            "search limit reached ({} search(es) used); do not issue more \
+                             web_search calls — synthesize from the findings gathered so far.",
+                            self.max_searches
+                        ),
+                    ));
+                }
+                FETCH_URL_TOOL if self.url_reads_used >= self.max_url_reads => {
+                    limit_messages.push(limit_reached_message(
+                        call,
+                        &format!(
+                            "URL read limit reached ({} read(s) used); do not fetch more URLs — \
+                             synthesize from the content gathered so far.",
+                            self.max_url_reads
+                        ),
+                    ));
+                }
+                WEB_SEARCH_TOOL => {
+                    self.searches_used += 1;
+                    to_run.push(call.clone());
+                }
+                FETCH_URL_TOOL => {
+                    self.url_reads_used += 1;
+                    to_run.push(call.clone());
+                }
+                _ => to_run.push(call.clone()),
+            }
+        }
+
+        // Only dispatched calls consume the shared tool-call budget; rejected calls do no
+        // work and must not burn budget (the empty-run guard below prevents infinite loops).
+        self.tool_calls_used += to_run.len();
+
+        let mut result_messages = self.execute_concurrent(&to_run).await?;
+        result_messages.extend(limit_messages);
         self.history.extend(result_messages);
 
         if dropped > 0 {
             self.history.push(Message::system(format!(
                 "Tool budget limit reached: {dropped} pending tool call(s) were not executed."
             )));
+            return Ok(LoopState::Synthesizing);
+        }
+
+        // Every requested call was blocked by a per-type limit — stop tool use so the loop
+        // cannot spin forever issuing calls that will never run.
+        if to_run.is_empty() {
+            self.history.push(Message::system(
+                "All requested tools are over their configured limits. \
+                 Synthesize the final answer now.",
+            ));
             return Ok(LoopState::Synthesizing);
         }
 
@@ -219,6 +299,12 @@ where
 
         Ok(messages)
     }
+}
+
+/// Builds a synthetic tool_result telling the model a per-tool-type limit was hit, keyed to
+/// the original tool call so providers that require a result for every call stay consistent.
+fn limit_reached_message(call: &ToolCall, note: &str) -> Message {
+    Message::tool_result_with_call_id(call.id.clone(), call.call_id.clone(), note.to_string())
 }
 
 fn split_history(history: &[Message]) -> Result<(Vec<Message>, Message)> {
@@ -417,6 +503,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enforces_max_searches_across_a_turn() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let two_searches = CompletionResponse {
+            choice: OneOrMany::many(vec![
+                AssistantContent::ToolCall(ToolCall::new(
+                    "call-1".to_string(),
+                    ToolFunction::new(
+                        "web_search".to_string(),
+                        serde_json::json!({"query": "first", "limit": 3}),
+                    ),
+                )),
+                AssistantContent::ToolCall(ToolCall::new(
+                    "call-2".to_string(),
+                    ToolFunction::new(
+                        "web_search".to_string(),
+                        serde_json::json!({"query": "second", "limit": 3}),
+                    ),
+                )),
+            ])
+            .expect("two tool calls"),
+            usage: Usage::new(),
+            raw_response: (),
+            message_id: None,
+        };
+
+        let model = MockModel::new(vec![two_searches, text_response("done")]);
+        let counter = std::sync::Arc::new(AtomicUsize::new(0));
+        let toolset = ToolSet::builder()
+            .static_tool(crate::tools::WebSearchTool::new(std::sync::Arc::new(
+                CountingSearch {
+                    calls: std::sync::Arc::clone(&counter),
+                },
+            )))
+            .build();
+
+        let mut agent = ResearchAgent::new(model, toolset, 20);
+        agent.set_tool_limits(1, 0);
+
+        let answer = agent.run("test question").await.unwrap();
+        assert_eq!(answer, "done");
+        assert_eq!(counter.load(Ordering::SeqCst), 1, "only one search should run");
+    }
+
+    #[tokio::test]
     async fn run_completes_on_text_only_response() {
         let model = MockModel::new(vec![text_response("final answer")]);
         let toolset = ToolSet::default();
@@ -441,6 +572,26 @@ mod tests {
                     url: "https://example.com".into(),
                     snippet: "stub result".into(),
                 }],
+                cached_until: None,
+            })
+        }
+    }
+
+    struct CountingSearch {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::tools::SearchProvider for CountingSearch {
+        async fn search(
+            &self,
+            _query: &str,
+            _limit: usize,
+        ) -> crate::Result<crate::tools::SearchResponse> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(crate::tools::SearchResponse {
+                hits: Vec::new(),
                 cached_until: None,
             })
         }

@@ -1,17 +1,23 @@
-use crate::config::SearxngConfig;
+use crate::config::SearchConfig;
 use crate::error::{AgentError, Result};
-use crate::searxng::start_standalone_session;
+use crate::searxng::{normalize_host, start_standalone_session};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use std::path::Path;
 use std::time::Duration;
 
 /// Start SearXNG, print the web UI URL, and wait until Esc or Ctrl+C.
+/// When `search.searxng.host` is set, prints the host URL and exits immediately.
 pub async fn run_standalone(
     config_dir: &Path,
-    searxng: &SearxngConfig,
+    search: &SearchConfig,
     verbose: bool,
 ) -> Result<()> {
-    let session = start_standalone_session(config_dir, searxng, verbose).await?;
+    if let Some(host) = &search.searxng.host {
+        println!("{}", normalize_host(host));
+        return Ok(());
+    }
+
+    let session = start_standalone_session(config_dir, &search.searxng, verbose).await?;
     let url = session.endpoint.base_url.clone();
 
     println!();

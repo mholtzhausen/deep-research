@@ -1,7 +1,10 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use deep_research::{build_agent, Config, ProgressEvent, ProgressSink, SearchProviderKind};
+use deep_research::{build_agent, Config, ProgressEvent, ProgressSink, SearchProviderId};
+use futures::FutureExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Clone, ValueEnum)]
@@ -11,7 +14,7 @@ enum SearchProviderArg {
     Serper,
 }
 
-impl From<SearchProviderArg> for SearchProviderKind {
+impl From<SearchProviderArg> for SearchProviderId {
     fn from(value: SearchProviderArg) -> Self {
         match value {
             SearchProviderArg::Brave => Self::Brave,
@@ -144,7 +147,7 @@ async fn run_query(question: String, flags: QueryFlags) -> deep_research::Result
         flags
             .search_provider
             .as_ref()
-            .map(|p| SearchProviderKind::from(p.clone())),
+            .map(|p| SearchProviderId::from(p.clone())),
     )?;
 
     if flags.quiet {
@@ -160,7 +163,7 @@ async fn run_search(flags: SearchFlags) -> deep_research::Result<()> {
     let config = load_config(flags.config.as_ref())?;
     deep_research::searxng::run_standalone(
         &config.config_dir(),
-        &config.searxng,
+        &config.search,
         flags.verbose,
     )
     .await
@@ -194,24 +197,55 @@ async fn run_tui(
     let (tx, rx) = mpsc::channel();
     let question_owned = question.to_string();
 
-    let tui_handle = std::thread::spawn(move || deep_research::tui::run(rx, question_owned));
+    let (max_search_results, max_searches) = config.search.limits_for_label(search_provider);
+    let limits = deep_research::tui::ResearchLimits {
+        max_search_results,
+        max_searches,
+        max_url_reads: config.max_url_reads,
+    };
+
+    let tui_handle = std::thread::spawn(move || deep_research::tui::run(rx, question_owned, limits));
     let _ = tx.send(ProgressEvent::SearchProvider {
         name: deep_research::search_provider_display_name(search_provider).to_string(),
     });
     agent.set_progress_sink(ProgressSink::Channel(tx.clone()));
 
-    let result = agent.run(question).await;
+    // Install a panic hook that captures the message instead of writing it to stderr, which
+    // would otherwise corrupt the TUI's alternate screen. We restore the previous hook as
+    // soon as the run completes.
+    let panic_slot: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let hook_slot = Arc::clone(&panic_slot);
+    let previous_hook = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        if let Ok(mut slot) = hook_slot.lock() {
+            *slot = Some(info.to_string());
+        }
+    }));
 
-    match &result {
-        Ok(answer) => {
+    // `catch_unwind` turns a panic in the agent (or any tool it awaits) into a value we can
+    // handle, so the TUI thread's RAII guard still runs and restores the terminal.
+    let run_result = AssertUnwindSafe(agent.run(question)).catch_unwind().await;
+
+    panic::set_hook(previous_hook);
+
+    let captured_panic = panic_slot.lock().ok().and_then(|slot| slot.clone());
+
+    match &run_result {
+        Ok(Ok(answer)) => {
             let _ = tx.send(ProgressEvent::Complete {
                 answer: answer.clone(),
             });
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             let _ = tx.send(ProgressEvent::Error {
                 message: e.to_string(),
             });
+        }
+        Err(_) => {
+            let message = captured_panic
+                .clone()
+                .unwrap_or_else(|| "internal panic".to_string());
+            let _ = tx.send(ProgressEvent::Fatal { message });
         }
     }
 
@@ -220,17 +254,28 @@ async fn run_tui(
         .map_err(|_| deep_research::AgentError::Output("TUI thread panicked".into()))?
         .map_err(|e| deep_research::AgentError::Output(format!("TUI error: {e}")))?;
 
-    let answer = result?;
+    // The TUI has now closed and the terminal is restored, so it is safe to print.
+    match run_result {
+        Ok(Ok(answer)) => {
+            if let Some(path) = &flags.output_file {
+                let written =
+                    deep_research::output::write_markdown_output(path, question, &answer)?;
+                eprintln!("Wrote answer to {}", written.display());
+            }
 
-    if let Some(path) = &flags.output_file {
-        let written =
-            deep_research::output::write_markdown_output(path, question, &answer)?;
-        eprintln!("Wrote answer to {}", written.display());
+            if let Some(path) = tui_outcome.saved_path {
+                eprintln!("Saved answer to {}", path.display());
+            }
+
+            Ok(())
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => {
+            let message = captured_panic.unwrap_or_else(|| "internal panic".to_string());
+            eprintln!("\ndeep-research stopped due to a fatal error:\n{message}");
+            Err(deep_research::AgentError::Output(format!(
+                "fatal error: {message}"
+            )))
+        }
     }
-
-    if let Some(path) = tui_outcome.saved_path {
-        eprintln!("Saved answer to {}", path.display());
-    }
-
-    Ok(())
 }

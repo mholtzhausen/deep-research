@@ -10,7 +10,7 @@ pub use docker::{
 pub use search::{SearxngQueryParams, SearxngSearch};
 pub use standalone::run_standalone;
 
-use crate::config::SearxngConfig;
+use crate::config::SearxngProviderConfig;
 use crate::error::{AgentError, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +30,10 @@ pub struct SearxngSession {
     pub endpoint: SearxngEndpoint,
     #[allow(dead_code)]
     container: SearxngContainer,
+}
+
+pub fn normalize_host(host: &str) -> String {
+    host.trim().trim_end_matches('/').to_string()
 }
 
 pub fn ensure_layout(config_dir: &Path, verbose: bool) -> Result<(PathBuf, PathBuf, PathBuf)> {
@@ -132,8 +136,8 @@ fn permission_hint(dir: &Path, verb: &str) -> String {
     format!(
         "permission denied trying to {verb} `{}`. This directory was likely created by a \
          previous SearXNG Docker run under a different user id. Remove it so deep-research \
-         can recreate it:\n    sudo rm -rf {}\nAlternatively set `searxng.prefer_searxng: false` \
-         in your config to use API search providers instead.",
+         can recreate it:\n    sudo rm -rf {}\nAlternatively configure a remote \
+         `search.searxng.host` or add API search providers to `search.providers`.",
         dir.display(),
         root.display()
     )
@@ -148,10 +152,14 @@ fn set_file_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_file_mode(_path: &Path, _mode: u32) {}
 
-async fn start_session(config_dir: &Path, searxng: &SearxngConfig, verbose: bool) -> Result<SearxngSession> {
+async fn start_docker_session(
+    config_dir: &Path,
+    searxng: &SearxngProviderConfig,
+    verbose: bool,
+) -> Result<SearxngSession> {
     if !docker_available() {
         return Err(AgentError::Config(
-            "docker is not available; install Docker or disable searxng.prefer_searxng".into(),
+            "docker is not available; install Docker, set search.searxng.host, or use an API search provider".into(),
         ));
     }
 
@@ -194,31 +202,57 @@ async fn start_session(config_dir: &Path, searxng: &SearxngConfig, verbose: bool
     )))
 }
 
+pub async fn connect_remote_host(
+    host: &str,
+    searxng: &SearxngProviderConfig,
+    verbose: bool,
+) -> Result<SearxngEndpoint> {
+    let base_url = normalize_host(host);
+    if verbose {
+        eprintln!("Connecting to remote SearXNG at {base_url}…");
+    }
+
+    let ready = wait_for_health(
+        &base_url,
+        Duration::from_secs(searxng.startup_timeout_secs),
+        verbose,
+    )
+    .await;
+
+    if !ready {
+        return Err(AgentError::Config(format!(
+            "remote searxng at `{base_url}` did not become ready within {}s",
+            searxng.startup_timeout_secs
+        )));
+    }
+
+    Ok(SearxngEndpoint {
+        base_url,
+        query_params: SearxngQueryParams::default(),
+    })
+}
+
 pub async fn start_standalone_session(
     config_dir: &Path,
-    searxng: &SearxngConfig,
+    searxng: &SearxngProviderConfig,
     verbose: bool,
 ) -> Result<SearxngSession> {
     if verbose {
         eprintln!("Starting SearXNG…");
     }
-    start_session(config_dir, searxng, verbose).await
+    start_docker_session(config_dir, searxng, verbose).await
 }
 
-pub async fn try_start_session(
+pub async fn try_start_docker_session(
     config_dir: &Path,
-    searxng: &SearxngConfig,
+    searxng: &SearxngProviderConfig,
     verbose: bool,
 ) -> Result<Option<SearxngSession>> {
-    if !searxng.prefer_searxng {
-        return Ok(None);
-    }
-
     if verbose {
-        eprintln!("Starting SearXNG (searxng.prefer_searxng = true)…");
+        eprintln!("Starting local SearXNG via Docker…");
     }
 
-    match start_session(config_dir, searxng, verbose).await {
+    match start_docker_session(config_dir, searxng, verbose).await {
         Ok(session) => {
             if verbose {
                 eprintln!(
@@ -233,7 +267,7 @@ pub async fn try_start_session(
                 eprintln!("SearXNG setup failed: {e}");
             } else {
                 tracing::warn!(
-                    "searxng setup failed; falling back to configured search providers: {e}"
+                    "searxng docker setup failed; trying next search provider: {e}"
                 );
             }
             Ok(None)
@@ -243,11 +277,11 @@ pub async fn try_start_session(
 
 pub fn build_searxng_provider(
     endpoint: &SearxngEndpoint,
-    searxng: &SearxngConfig,
+    max_search_results: usize,
 ) -> Arc<dyn crate::tools::SearchProvider> {
     Arc::new(SearxngSearch::new(
         endpoint.base_url.clone(),
         endpoint.query_params.clone(),
-        searxng.max_search_results,
+        max_search_results,
     ))
 }

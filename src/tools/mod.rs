@@ -9,11 +9,17 @@ pub use search::{
 };
 
 use crate::cache::{CachingSearchProvider, SearchCache};
-use crate::config::{Config, SearchProviderKind};
+use crate::config::{Config, SearchProviderId};
 use crate::error::{AgentError, Result};
-use crate::searxng::{build_searxng_provider, try_start_session, SearxngSession};
+use crate::searxng::{
+    build_searxng_provider, connect_remote_host, try_start_docker_session, SearxngSession,
+};
 use rig::tool::ToolSet;
 use std::sync::Arc;
+
+/// A resolved search backend: the provider, its stable label, and (for local Docker SearXNG)
+/// the session handle whose lifetime keeps the container alive.
+type ResolvedProvider = (Arc<dyn SearchProvider>, &'static str, Option<SearxngSession>);
 
 pub async fn build_toolset(
     config: &Config,
@@ -47,61 +53,113 @@ pub async fn build_toolset(
     ))
 }
 
-async fn resolve_search_provider(
-    config: &Config,
-    searxng_verbose: bool,
-) -> Result<(Arc<dyn SearchProvider>, &'static str, Option<SearxngSession>)> {
-    if let Some(session) =
-        try_start_session(&config.config_dir(), &config.searxng, searxng_verbose).await?
-    {
-        return Ok((
-            build_searxng_provider(&session.endpoint, &config.searxng),
-            "searxng",
-            Some(session),
-        ));
+async fn resolve_search_provider(config: &Config, verbose: bool) -> Result<ResolvedProvider> {
+    let mut failures: Vec<String> = Vec::new();
+
+    for &provider_id in &config.search.providers {
+        match try_provider(config, provider_id, verbose).await {
+            Ok(Some(result)) => return Ok(result),
+            Ok(None) => {
+                failures.push(format!("{}: not available", provider_id.display_name()));
+            }
+            Err(e) => {
+                failures.push(format!("{}: {e}", provider_id.display_name()));
+            }
+        }
     }
 
-    if config.searxng.prefer_searxng && !config.search_fallback_available() {
-        return Err(AgentError::Config(
-            "searxng is unavailable and no fallback search provider is configured; \
-             set search API keys, fix the searxng directory permissions \
-             (sudo rm -rf ~/.config/deep-research/searxng), or set searxng.prefer_searxng: false"
-                .into(),
-        ));
-    }
-
-    if config.searxng.prefer_searxng && searxng_verbose {
-        eprintln!(
-            "Note: SearXNG unavailable — using {} search fallback",
-            config.search_provider.display_name()
-        );
-    }
-
-    let (provider, label) = build_configured_provider(config)?;
-    Ok((provider, label, None))
-}
-
-fn build_configured_provider(config: &Config) -> Result<(Arc<dyn SearchProvider>, &'static str)> {
-    let provider = match config.search_provider {
-        SearchProviderKind::Brave => Arc::new(BraveSearch::new(
-            config
-                .brave_api_key
-                .clone()
-                .ok_or_else(|| AgentError::Config("search.brave_api_key is required".into()))?,
-        )) as Arc<dyn SearchProvider>,
-        SearchProviderKind::Serp => Arc::new(SerpApiSearch::new(
-            config
-                .serp_api_key
-                .clone()
-                .ok_or_else(|| AgentError::Config("search.serp_api_key is required".into()))?,
-        )) as Arc<dyn SearchProvider>,
-        SearchProviderKind::Serper => Arc::new(SerperSearch::new(
-            config
-                .serper_api_key
-                .clone()
-                .ok_or_else(|| AgentError::Config("search.serper_api_key is required".into()))?,
-        )) as Arc<dyn SearchProvider>,
+    let detail = if failures.is_empty() {
+        "no search providers configured".to_string()
+    } else {
+        failures.join("; ")
     };
 
-    Ok((provider, config.search_provider.as_str()))
+    Err(AgentError::Config(format!(
+        "no search provider available ({detail}); configure API keys, set search.searxng.host, \
+         fix searxng directory permissions (sudo rm -rf ~/.config/deep-research/searxng), \
+         or adjust search.providers"
+    )))
+}
+
+async fn try_provider(
+    config: &Config,
+    provider_id: SearchProviderId,
+    verbose: bool,
+) -> Result<Option<ResolvedProvider>> {
+    match provider_id {
+        SearchProviderId::Searxng => try_searxng(config, verbose).await,
+        SearchProviderId::Brave | SearchProviderId::Serp | SearchProviderId::Serper => {
+            try_api_provider(config, provider_id, verbose)
+        }
+    }
+}
+
+async fn try_searxng(config: &Config, verbose: bool) -> Result<Option<ResolvedProvider>> {
+    let searxng = &config.search.searxng;
+
+    if let Some(host) = &searxng.host {
+        match connect_remote_host(host, searxng, verbose).await {
+            Ok(endpoint) => {
+                if verbose {
+                    eprintln!(
+                        "Using remote SearXNG at {}/search?format=json",
+                        endpoint.base_url
+                    );
+                }
+                return Ok(Some((
+                    build_searxng_provider(&endpoint, searxng.max_search_results),
+                    "searxng",
+                    None,
+                )));
+            }
+            Err(e) => {
+                if verbose {
+                    eprintln!("Remote SearXNG unavailable: {e}");
+                }
+                return Ok(None);
+            }
+        }
+    }
+
+    if let Some(session) =
+        try_start_docker_session(&config.config_dir(), searxng, verbose).await?
+    {
+        return Ok(Some((
+            build_searxng_provider(&session.endpoint, searxng.max_search_results),
+            "searxng",
+            Some(session),
+        )));
+    }
+
+    Ok(None)
+}
+
+fn try_api_provider(
+    config: &Config,
+    provider_id: SearchProviderId,
+    verbose: bool,
+) -> Result<Option<ResolvedProvider>> {
+    let api = config.search.api_provider(provider_id);
+    let Some(api_key) = api.api_key.clone() else {
+        if verbose {
+            eprintln!(
+                "Skipping {} — no API key configured",
+                provider_id.display_name()
+            );
+        }
+        return Ok(None);
+    };
+
+    let provider: Arc<dyn SearchProvider> = match provider_id {
+        SearchProviderId::Brave => Arc::new(BraveSearch::new(api_key)),
+        SearchProviderId::Serp => Arc::new(SerpApiSearch::new(api_key)),
+        SearchProviderId::Serper => Arc::new(SerperSearch::new(api_key)),
+        SearchProviderId::Searxng => unreachable!(),
+    };
+
+    if verbose {
+        eprintln!("Using {} search", provider_id.display_name());
+    }
+
+    Ok(Some((provider, provider_id.as_str(), None)))
 }

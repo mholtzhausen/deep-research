@@ -7,15 +7,17 @@ use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SearchProviderKind {
+pub enum SearchProviderId {
+    Searxng,
     Brave,
     Serp,
     Serper,
 }
 
-impl SearchProviderKind {
+impl SearchProviderId {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Searxng => "searxng",
             Self::Brave => "brave",
             Self::Serp => "serp",
             Self::Serper => "serper",
@@ -24,6 +26,7 @@ impl SearchProviderKind {
 
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::Searxng => "SearXNG",
             Self::Brave => "Brave",
             Self::Serp => "SerpAPI",
             Self::Serper => "Serper",
@@ -32,15 +35,19 @@ impl SearchProviderKind {
 
     pub fn parse(value: &str) -> Result<Self> {
         match value.to_ascii_lowercase().as_str() {
+            "searxng" => Ok(Self::Searxng),
             "brave" => Ok(Self::Brave),
             "serp" | "serpapi" | "serp-api" => Ok(Self::Serp),
             "serper" => Ok(Self::Serper),
             other => Err(AgentError::Config(format!(
-                "invalid search provider `{other}`; expected `brave`, `serp`, or `serper`"
+                "invalid search provider `{other}`; expected `searxng`, `brave`, `serp`, or `serper`"
             ))),
         }
     }
 }
+
+/// CLI override type — API providers only (SearXNG is configured via the providers list).
+pub type SearchProviderKind = SearchProviderId;
 
 pub fn search_provider_display_name(id: &str) -> &'static str {
     match id {
@@ -53,11 +60,68 @@ pub fn search_provider_display_name(id: &str) -> &'static str {
 }
 
 #[derive(Debug, Clone)]
-pub struct SearxngConfig {
-    pub prefer_searxng: bool,
+pub struct SearxngProviderConfig {
+    pub host: Option<String>,
     pub startup_timeout_secs: u64,
     pub max_search_results: usize,
     pub max_searches: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiProviderConfig {
+    pub api_key: Option<String>,
+    pub max_search_results: usize,
+    pub max_searches: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchConfig {
+    pub providers: Vec<SearchProviderId>,
+    pub searxng: SearxngProviderConfig,
+    pub brave: ApiProviderConfig,
+    pub serp: ApiProviderConfig,
+    pub serper: ApiProviderConfig,
+}
+
+impl SearchConfig {
+    pub fn limits_for_label(&self, label: &str) -> (usize, usize) {
+        match label {
+            "searxng" => (
+                self.searxng.max_search_results,
+                self.searxng.max_searches,
+            ),
+            "brave" => (self.brave.max_search_results, self.brave.max_searches),
+            "serp" => (self.serp.max_search_results, self.serp.max_searches),
+            "serper" => (self.serper.max_search_results, self.serper.max_searches),
+            _ => (10, 10),
+        }
+    }
+
+    pub fn api_provider(&self, id: SearchProviderId) -> &ApiProviderConfig {
+        match id {
+            SearchProviderId::Brave => &self.brave,
+            SearchProviderId::Serp => &self.serp,
+            SearchProviderId::Serper => &self.serper,
+            SearchProviderId::Searxng => {
+                panic!("api_provider called with Searxng")
+            }
+        }
+    }
+
+    pub fn provider_configured(&self, id: SearchProviderId) -> bool {
+        match id {
+            SearchProviderId::Searxng => true,
+            SearchProviderId::Brave => self.brave.api_key.is_some(),
+            SearchProviderId::Serp => self.serp.api_key.is_some(),
+            SearchProviderId::Serper => self.serper.api_key.is_some(),
+        }
+    }
+
+    pub fn any_fallback_available(&self) -> bool {
+        self.providers
+            .iter()
+            .any(|&id| self.provider_configured(id))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -65,15 +129,12 @@ pub struct Config {
     pub openai_base_url: String,
     pub openai_api_key: String,
     pub openai_model: String,
-    pub search_provider: SearchProviderKind,
-    pub brave_api_key: Option<String>,
-    pub serp_api_key: Option<String>,
-    pub serper_api_key: Option<String>,
+    pub search: SearchConfig,
     pub max_tool_calls: usize,
+    pub max_url_reads: usize,
     pub fetch_timeout: Duration,
     pub fetch_max_bytes: usize,
     pub search_cache: crate::cache::SearchCacheConfig,
-    pub searxng: SearxngConfig,
     pub config_path: std::path::PathBuf,
 }
 
@@ -97,25 +158,16 @@ impl Config {
             )));
         }
 
-        let search_provider = SearchProviderKind::parse(&file.search.provider)?;
-
-        let brave_api_key = non_empty_option(&file.search.brave_api_key);
-        let serp_api_key = non_empty_option(&file.search.serp_api_key);
-        let serper_api_key = non_empty_option(&file.search.serper_api_key);
-
-        if !file.searxng.prefer_searxng {
-            validate_search_provider_keys(
-                search_provider,
-                &brave_api_key,
-                &serp_api_key,
-                &serper_api_key,
-                &config_path,
-            )?;
-        }
-
         if file.agent.max_tool_calls == 0 {
             return Err(AgentError::Config(format!(
                 "`agent.max_tool_calls` must be greater than zero in `{}`",
+                config_path.display()
+            )));
+        }
+
+        if file.agent.max_url_reads == 0 {
+            return Err(AgentError::Config(format!(
+                "`agent.max_url_reads` must be greater than zero in `{}`",
                 config_path.display()
             )));
         }
@@ -135,32 +187,20 @@ impl Config {
         }
 
         let search_cache = validate_search_cache(&file.cache.search, &config_path)?;
-        let searxng = validate_searxng(&file.searxng, &config_path)?;
+        let search = validate_search(&file.search, &config_path)?;
 
         Ok(Self {
             openai_base_url: file.openai.base_url,
             openai_api_key: file.openai.api_key,
             openai_model: file.openai.model,
-            search_provider,
-            brave_api_key,
-            serp_api_key,
-            serper_api_key,
+            search,
             max_tool_calls: file.agent.max_tool_calls,
+            max_url_reads: file.agent.max_url_reads,
             fetch_timeout: Duration::from_secs(file.fetch.timeout_secs),
             fetch_max_bytes: file.fetch.max_bytes,
             search_cache,
-            searxng,
             config_path,
         })
-    }
-
-    pub fn search_fallback_available(&self) -> bool {
-        search_fallback_available(
-            self.search_provider,
-            &self.brave_api_key,
-            &self.serp_api_key,
-            &self.serper_api_key,
-        )
     }
 
     pub fn config_dir(&self) -> std::path::PathBuf {
@@ -171,7 +211,7 @@ impl Config {
         mut self,
         model: Option<String>,
         max_tool_calls: Option<usize>,
-        search_provider: Option<SearchProviderKind>,
+        search_provider: Option<SearchProviderId>,
     ) -> Result<Self> {
         if let Some(model) = model {
             self.openai_model = model;
@@ -187,16 +227,7 @@ impl Config {
         }
 
         if let Some(search_provider) = search_provider {
-            self.search_provider = search_provider;
-            if !self.searxng.prefer_searxng {
-                validate_search_provider_keys(
-                    search_provider,
-                    &self.brave_api_key,
-                    &self.serp_api_key,
-                    &self.serper_api_key,
-                    &self.config_path,
-                )?;
-            }
+            self.search.providers = vec![search_provider];
         }
 
         Ok(self)
@@ -211,78 +242,98 @@ fn non_empty_option(value: &str) -> Option<String> {
     }
 }
 
-fn search_fallback_available(
-    search_provider: SearchProviderKind,
-    brave_api_key: &Option<String>,
-    serp_api_key: &Option<String>,
-    serper_api_key: &Option<String>,
-) -> bool {
-    match search_provider {
-        SearchProviderKind::Brave => brave_api_key.is_some(),
-        SearchProviderKind::Serp => serp_api_key.is_some(),
-        SearchProviderKind::Serper => serper_api_key.is_some(),
+fn validate_search(search: &file::SearchSection, config_path: &Path) -> Result<SearchConfig> {
+    if search.providers.is_empty() {
+        return Err(AgentError::Config(format!(
+            "`search.providers` must contain at least one provider in `{}`",
+            config_path.display()
+        )));
     }
+
+    let mut providers = Vec::with_capacity(search.providers.len());
+    for name in &search.providers {
+        providers.push(SearchProviderId::parse(name)?);
+    }
+
+    validate_searxng_provider(&search.searxng, config_path)?;
+    validate_api_provider("brave", &search.brave, config_path)?;
+    validate_api_provider("serp", &search.serp, config_path)?;
+    validate_api_provider("serper", &search.serper, config_path)?;
+
+    Ok(SearchConfig {
+        providers,
+        searxng: SearxngProviderConfig {
+            host: non_empty_option(&search.searxng.host),
+            startup_timeout_secs: search.searxng.startup_timeout_secs,
+            max_search_results: search.searxng.max_search_results,
+            max_searches: search.searxng.max_searches,
+        },
+        brave: ApiProviderConfig {
+            api_key: non_empty_option(&search.brave.api_key),
+            max_search_results: search.brave.max_search_results,
+            max_searches: search.brave.max_searches,
+        },
+        serp: ApiProviderConfig {
+            api_key: non_empty_option(&search.serp.api_key),
+            max_search_results: search.serp.max_search_results,
+            max_searches: search.serp.max_searches,
+        },
+        serper: ApiProviderConfig {
+            api_key: non_empty_option(&search.serper.api_key),
+            max_search_results: search.serper.max_search_results,
+            max_searches: search.serper.max_searches,
+        },
+    })
 }
 
-fn validate_search_provider_keys(
-    search_provider: SearchProviderKind,
-    brave_api_key: &Option<String>,
-    serp_api_key: &Option<String>,
-    serper_api_key: &Option<String>,
+fn validate_searxng_provider(
+    searxng: &file::SearxngProviderSection,
     config_path: &Path,
 ) -> Result<()> {
-    match search_provider {
-        SearchProviderKind::Brave if brave_api_key.is_none() => {
-            return Err(AgentError::Config(format!(
-                "`search.brave_api_key` is required when search.provider is `brave` in `{}`",
-                config_path.display()
-            )));
-        }
-        SearchProviderKind::Serp if serp_api_key.is_none() => {
-            return Err(AgentError::Config(format!(
-                "`search.serp_api_key` is required when search.provider is `serp` in `{}`",
-                config_path.display()
-            )));
-        }
-        SearchProviderKind::Serper if serper_api_key.is_none() => {
-            return Err(AgentError::Config(format!(
-                "`search.serper_api_key` is required when search.provider is `serper` in `{}`",
-                config_path.display()
-            )));
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn validate_searxng(searxng: &file::SearxngSection, config_path: &Path) -> Result<SearxngConfig> {
     if searxng.startup_timeout_secs == 0 {
         return Err(AgentError::Config(format!(
-            "`searxng.startup_timeout_secs` must be greater than zero in `{}`",
+            "`search.searxng.startup_timeout_secs` must be greater than zero in `{}`",
             config_path.display()
         )));
     }
 
     if searxng.max_search_results == 0 {
         return Err(AgentError::Config(format!(
-            "`searxng.max_search_results` must be greater than zero in `{}`",
+            "`search.searxng.max_search_results` must be greater than zero in `{}`",
             config_path.display()
         )));
     }
 
     if searxng.max_searches == 0 {
         return Err(AgentError::Config(format!(
-            "`searxng.max_searches` must be greater than zero in `{}`",
+            "`search.searxng.max_searches` must be greater than zero in `{}`",
             config_path.display()
         )));
     }
 
-    Ok(SearxngConfig {
-        prefer_searxng: searxng.prefer_searxng,
-        startup_timeout_secs: searxng.startup_timeout_secs,
-        max_search_results: searxng.max_search_results,
-        max_searches: searxng.max_searches,
-    })
+    Ok(())
+}
+
+fn validate_api_provider(
+    name: &str,
+    provider: &file::ApiProviderSection,
+    config_path: &Path,
+) -> Result<()> {
+    if provider.max_search_results == 0 {
+        return Err(AgentError::Config(format!(
+            "`search.{name}.max_search_results` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    if provider.max_searches == 0 {
+        return Err(AgentError::Config(format!(
+            "`search.{name}.max_searches` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    Ok(())
 }
 
 fn validate_search_cache(
@@ -317,22 +368,26 @@ mod tests {
     #[test]
     fn parses_search_provider() {
         assert_eq!(
-            SearchProviderKind::parse("brave").unwrap(),
-            SearchProviderKind::Brave
+            SearchProviderId::parse("searxng").unwrap(),
+            SearchProviderId::Searxng
         );
         assert_eq!(
-            SearchProviderKind::parse("serp").unwrap(),
-            SearchProviderKind::Serp
+            SearchProviderId::parse("brave").unwrap(),
+            SearchProviderId::Brave
         );
         assert_eq!(
-            SearchProviderKind::parse("serpapi").unwrap(),
-            SearchProviderKind::Serp
+            SearchProviderId::parse("serp").unwrap(),
+            SearchProviderId::Serp
         );
         assert_eq!(
-            SearchProviderKind::parse("SERPER").unwrap(),
-            SearchProviderKind::Serper
+            SearchProviderId::parse("serpapi").unwrap(),
+            SearchProviderId::Serp
         );
-        assert!(SearchProviderKind::parse("bing").is_err());
+        assert_eq!(
+            SearchProviderId::parse("SERPER").unwrap(),
+            SearchProviderId::Serper
+        );
+        assert!(SearchProviderId::parse("bing").is_err());
     }
 
     #[test]
@@ -345,9 +400,12 @@ mod tests {
 openai:
   model: file-model
 search:
-  provider: serp
-  serp_api_key: key
-  serper_api_key: serper-key
+  providers:
+    - serp
+  serp:
+    api_key: key
+  serper:
+    api_key: serper-key
 agent:
   max_tool_calls: 20
 "#,
@@ -359,24 +417,24 @@ agent:
             .with_overrides(
                 Some("cli-model".to_string()),
                 Some(10),
-                Some(SearchProviderKind::Serper),
+                Some(SearchProviderId::Serper),
             )
             .unwrap();
 
         assert_eq!(config.openai_model, "cli-model");
         assert_eq!(config.max_tool_calls, 10);
-        assert_eq!(config.search_provider, SearchProviderKind::Serper);
+        assert_eq!(config.search.providers, vec![SearchProviderId::Serper]);
     }
 
     #[test]
     fn search_provider_display_names() {
         assert_eq!(search_provider_display_name("searxng"), "SearXNG");
         assert_eq!(search_provider_display_name("brave"), "Brave");
-        assert_eq!(SearchProviderKind::Serper.display_name(), "Serper");
+        assert_eq!(SearchProviderId::Serper.display_name(), "Serper");
     }
 
     #[test]
-    fn allows_missing_search_keys_when_searxng_preferred() {
+    fn allows_missing_api_keys_with_searxng_in_providers() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("config.yml");
         std::fs::write(
@@ -384,10 +442,10 @@ agent:
             r#"
 openai:
   model: test-model
-searxng:
-  prefer_searxng: true
 search:
-  provider: serp
+  providers:
+    - searxng
+    - serp
 agent:
   max_tool_calls: 20
 "#,
@@ -395,8 +453,8 @@ agent:
         .unwrap();
 
         let config = Config::load_from(&path).unwrap();
-        assert!(config.searxng.prefer_searxng);
-        assert!(!config.search_fallback_available());
+        assert_eq!(config.search.providers[0], SearchProviderId::Searxng);
+        assert!(!config.search.serp.api_key.is_some());
     }
 
     #[test]
@@ -409,8 +467,10 @@ agent:
 openai:
   model: test-model
 search:
-  provider: serp
-  serp_api_key: key
+  providers:
+    - serp
+  serp:
+    api_key: key
 cache:
   search:
     min_ttl_secs: 3600
@@ -421,5 +481,30 @@ cache:
 
         let err = Config::load_from(&path).unwrap_err().to_string();
         assert!(err.contains("max_ttl_secs"));
+    }
+
+    #[test]
+    fn limits_for_label_returns_provider_limits() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - searxng
+  searxng:
+    max_search_results: 5
+    max_searches: 3
+agent:
+  max_tool_calls: 20
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.search.limits_for_label("searxng"), (5, 3));
     }
 }

@@ -48,6 +48,11 @@ pub enum ProgressEvent {
     Error {
         message: String,
     },
+    /// An unrecoverable failure (e.g. a captured panic). The TUI must close so the message
+    /// can be shown on the restored terminal rather than over the alternate screen.
+    Fatal {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -333,6 +338,9 @@ impl Progress {
             }
             ProgressEvent::Error { message } => {
                 let _ = writeln!(io::stderr(), "Error: {message}");
+            }
+            ProgressEvent::Fatal { message } => {
+                let _ = writeln!(io::stderr(), "Fatal: {message}");
             }
         }
     }

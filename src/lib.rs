@@ -8,5 +8,5 @@ pub mod tools;
 pub mod tui;
 
 pub use agent::{build_agent, ProgressEvent, ProgressSink, ResearchAgent};
-pub use config::{search_provider_display_name, Config, SearchProviderKind};
+pub use config::{search_provider_display_name, Config, SearchProviderId, SearchProviderKind};
 pub use error::{AgentError, Result};

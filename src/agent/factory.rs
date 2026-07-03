@@ -25,9 +25,10 @@ pub async fn build_agent(
     let (toolset, search_provider, searxng_session) =
         tools::build_toolset(config, searxng_verbose).await?;
 
-    Ok((
-        ResearchAgent::new(model, toolset, config.max_tool_calls),
-        search_provider,
-        searxng_session,
-    ))
+    let (_, max_searches) = config.search.limits_for_label(search_provider);
+
+    let mut agent = ResearchAgent::new(model, toolset, config.max_tool_calls);
+    agent.set_tool_limits(max_searches, config.max_url_reads);
+
+    Ok((agent, search_provider, searxng_session))
 }
