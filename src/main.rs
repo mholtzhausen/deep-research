@@ -1,0 +1,70 @@
+use clap::{Parser, ValueEnum};
+use deep_research::{build_agent, Config, SearchProviderKind};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Clone, ValueEnum)]
+enum SearchProviderArg {
+    Brave,
+    Serp,
+    Serper,
+}
+
+impl From<SearchProviderArg> for SearchProviderKind {
+    fn from(value: SearchProviderArg) -> Self {
+        match value {
+            SearchProviderArg::Brave => Self::Brave,
+            SearchProviderArg::Serp => Self::Serp,
+            SearchProviderArg::Serper => Self::Serper,
+        }
+    }
+}
+
+#[derive(Debug, Parser)]
+#[command(name = "deep-research", about = "Deep research agent with tool-call budgeting")]
+struct Args {
+  /// Research question to investigate
+  question: String,
+
+  /// Override OPENAI_MODEL
+  #[arg(long)]
+  model: Option<String>,
+
+  /// Override MAX_TOOL_CALLS
+  #[arg(long)]
+  max_tool_calls: Option<usize>,
+
+  /// Override SEARCH_PROVIDER
+  #[arg(long, value_enum)]
+  search_provider: Option<SearchProviderArg>,
+
+  /// Suppress progress output (searches, reads, thinking)
+  #[arg(long)]
+  quiet: bool,
+}
+
+#[tokio::main]
+async fn main() -> deep_research::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .init();
+
+    let args = Args::parse();
+    let config = Config::from_env()?.with_overrides(
+        args.model,
+        args.max_tool_calls,
+        args.search_provider.map(Into::into),
+    )?;
+
+    let mut agent = build_agent(&config)?;
+    agent.set_verbose(!args.quiet);
+    let answer = agent.run(&args.question).await?;
+
+    if args.quiet {
+        println!("{answer}");
+    } else {
+        eprintln!();
+        eprintln!("── Answer ──");
+        println!("{answer}");
+    }
+    Ok(())
+}

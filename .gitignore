@@ -1,0 +1,29 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local secrets and overrides
+.env
+.env.*
+!.env.example
+
+# Editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Debug / profiling
+*.profraw
+*.profdata
+flamegraph.svg
+
+# Test / doc build artifacts
+tests/fixtures/*.aux
+tests/fixtures/*.log
+tests/fixtures/*.tex
