@@ -91,6 +91,7 @@ pub struct SearxngProviderConfig {
     pub max_search_results: usize,
     pub max_searches: usize,
     pub format: SearxngResponseFormat,
+    pub delay: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -300,6 +301,7 @@ fn validate_search(search: &file::SearchSection, config_path: &Path) -> Result<S
             max_search_results: search.searxng.max_search_results,
             max_searches: search.searxng.max_searches,
             format: SearxngResponseFormat::parse(&search.searxng.format)?,
+            delay: search.searxng.delay,
         },
         brave: ApiProviderConfig {
             api_key: non_empty_option(&search.brave.api_key),
@@ -715,6 +717,26 @@ search:
 
         let config = Config::load_from(&path).unwrap();
         assert_eq!(config.search.searxng.format, SearxngResponseFormat::Json);
+    }
+
+    #[test]
+    fn defaults_searxng_delay_to_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  providers:
+    - searxng
+"#,
+        )
+        .unwrap();
+
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.search.searxng.delay, 1);
     }
 
     #[test]

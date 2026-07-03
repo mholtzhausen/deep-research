@@ -18,6 +18,7 @@ search:
     max_search_results: 10
     max_searches: 10
     format: json # json | html
+    delay: 1 # seconds to wait after /healthz before issuing searches (local Docker only)
   brave:
     api_key: ""
     max_search_results: 10

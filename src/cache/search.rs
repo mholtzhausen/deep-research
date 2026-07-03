@@ -242,6 +242,92 @@ impl SearchCache {
             params![now],
         );
     }
+
+    /// Returns deduplicated URLs from non-expired cache entries whose stored query
+    /// contains any of the given keywords (case-insensitive substring match).
+    pub fn find_urls_by_keywords(&self, keywords: &[&str]) -> Vec<String> {
+        let normalized_keywords: Vec<String> = keywords
+            .iter()
+            .map(|keyword| normalize_query(keyword))
+            .filter(|keyword| !keyword.is_empty())
+            .collect();
+
+        if normalized_keywords.is_empty() {
+            return Vec::new();
+        }
+
+        let now = unix_now_secs();
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(_) => {
+                tracing::warn!("search cache: mutex poisoned on keyword lookup");
+                return Vec::new();
+            }
+        };
+
+        let mut stmt = match conn.prepare(
+            "SELECT query, hits_json, cached_at, ttl_secs FROM search_cache",
+        ) {
+            Ok(stmt) => stmt,
+            Err(e) => {
+                tracing::warn!("search cache: keyword lookup prepare failed: {e}");
+                return Vec::new();
+            }
+        };
+
+        let rows = match stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        }) {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!("search cache: keyword lookup query failed: {e}");
+                return Vec::new();
+            }
+        };
+
+        let mut urls = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for row in rows.flatten() {
+            let (query, hits_json, cached_at, ttl_secs) = row;
+            let cached_at = cached_at.max(0) as u64;
+            let ttl_secs = ttl_secs.max(0) as u64;
+            if now.saturating_sub(cached_at) >= ttl_secs {
+                continue;
+            }
+
+            let normalized_query = normalize_query(&query);
+            if !normalized_keywords
+                .iter()
+                .any(|keyword| normalized_query.contains(keyword.as_str()))
+            {
+                continue;
+            }
+
+            let hits = match serde_json::from_str::<Vec<SearchHit>>(&hits_json) {
+                Ok(hits) => hits,
+                Err(e) => {
+                    tracing::warn!(
+                        "search cache: corrupt hits for query `{query}` during keyword lookup: {e}"
+                    );
+                    continue;
+                }
+            };
+
+            for hit in hits {
+                if !hit.url.is_empty() && seen.insert(hit.url.clone()) {
+                    urls.push(hit.url);
+                }
+            }
+        }
+
+        urls
+    }
 }
 
 pub struct CachingSearchProvider {
@@ -422,6 +508,70 @@ mod tests {
         }
 
         assert!(cache.get(&key).is_none());
+    }
+
+    #[test]
+    fn find_urls_by_keywords_matches_substrings_and_dedupes() {
+        let dir = TempDir::new().unwrap();
+        let cache = SearchCache::open(&dir.path().join("search.db")).unwrap();
+        let hits = sample_hits(2);
+        cache.put(
+            &cache_key("serp", "rust async guide", 5),
+            "serp",
+            "rust async guide",
+            5,
+            &hits,
+            Duration::from_secs(3600),
+        );
+        cache.put(
+            &cache_key("serp", "python typing", 5),
+            "serp",
+            "python typing",
+            5,
+            &[SearchHit {
+                title: "Typing".into(),
+                url: "https://example.com/python".into(),
+                snippet: "typing".into(),
+            }],
+            Duration::from_secs(3600),
+        );
+
+        let urls = cache.find_urls_by_keywords(&["async"]);
+        assert_eq!(urls.len(), 2);
+        assert!(urls.contains(&"https://example.com/0".to_string()));
+        assert!(urls.contains(&"https://example.com/1".to_string()));
+        assert!(!urls.contains(&"https://example.com/python".to_string()));
+    }
+
+    #[test]
+    fn find_urls_by_keywords_skips_expired_entries() {
+        let dir = TempDir::new().unwrap();
+        let cache = SearchCache::open(&dir.path().join("search.db")).unwrap();
+        let hits = sample_hits(1);
+        let key = cache_key("serp", "expired async", 5);
+
+        {
+            let conn = cache.conn.lock().unwrap();
+            let past = (unix_now_secs().saturating_sub(10)) as i64;
+            conn.execute(
+                r#"
+                INSERT INTO search_cache (cache_key, provider, query, limit_n, hits_json, cached_at, ttl_secs)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "#,
+                params![
+                    key,
+                    "serp",
+                    "expired async",
+                    5,
+                    serde_json::to_string(&hits).unwrap(),
+                    past,
+                    5_i64,
+                ],
+            )
+            .unwrap();
+        }
+
+        assert!(cache.find_urls_by_keywords(&["async"]).is_empty());
     }
 
     struct CountingSearch {

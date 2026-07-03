@@ -25,11 +25,44 @@ pub struct SearxngEndpoint {
 }
 
 /// Active SearXNG endpoint plus the foreground container process.
-/// Keep this alive for the entire research session; dropping it stops and removes the container.
+/// Keep this alive for the entire research session; dropping it stops and removes the container
+/// and deletes `~/.config/deep-research/searxng`.
 pub struct SearxngSession {
     pub endpoint: SearxngEndpoint,
+    /// Dropped after `container` so bind mounts are released before the tree is removed.
+    _data_root: EphemeralSearxngDir,
     #[allow(dead_code)]
     container: SearxngContainer,
+}
+
+/// Removes the local SearXNG config/cache tree when the session ends.
+struct EphemeralSearxngDir {
+    path: PathBuf,
+    verbose: bool,
+}
+
+impl EphemeralSearxngDir {
+    fn new(path: PathBuf, verbose: bool) -> Self {
+        Self { path, verbose }
+    }
+}
+
+impl Drop for EphemeralSearxngDir {
+    fn drop(&mut self) {
+        if self.verbose {
+            eprintln!("Removing SearXNG data at {}…", self.path.display());
+        }
+        if let Err(e) = std::fs::remove_dir_all(&self.path) {
+            if self.verbose {
+                eprintln!("Failed to remove {}: {e}", self.path.display());
+            } else {
+                tracing::warn!(
+                    "failed to remove searxng directory {}: {e}",
+                    self.path.display()
+                );
+            }
+        }
+    }
 }
 
 pub fn normalize_host(host: &str) -> String {
@@ -152,6 +185,18 @@ fn set_file_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_file_mode(_path: &Path, _mode: u32) {}
 
+async fn wait_post_health_delay(delay_secs: u64, verbose: bool) {
+    if delay_secs == 0 {
+        return;
+    }
+    if verbose {
+        eprintln!(
+            "Waiting {delay_secs}s after SearXNG became healthy before searching…"
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(delay_secs)).await;
+}
+
 async fn start_docker_session(
     config_dir: &Path,
     searxng: &SearxngProviderConfig,
@@ -187,11 +232,13 @@ async fn start_docker_session(
     .await;
 
     if ready {
+        wait_post_health_delay(searxng.delay, verbose).await;
         return Ok(SearxngSession {
             endpoint: SearxngEndpoint {
                 base_url,
                 query_params,
             },
+            _data_root: EphemeralSearxngDir::new(config_dir.join("searxng"), verbose),
             container,
         });
     }

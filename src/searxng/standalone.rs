@@ -28,7 +28,7 @@ pub async fn run_standalone(
     println!("Press Esc or Ctrl+C to stop.");
 
     wait_for_shutdown().await?;
-    // `session` drops here, stopping and removing the container.
+    // `session` drops here, stopping the container and removing ~/.config/deep-research/searxng.
     Ok(())
 }
 

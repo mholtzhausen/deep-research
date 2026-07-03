@@ -16,6 +16,7 @@ search:
     max_search_results: 10
     max_searches: 10
     format: json
+    delay: 1
   brave:
     api_key: ""
     max_search_results: 10

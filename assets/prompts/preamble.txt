@@ -4,6 +4,7 @@ answers by actually reading source content — not by summarizing search snippet
 ## Tools
 
 - web_search: Search the web for information.
+- cached_searches: Look up URLs from previously cached web searches by keyword (1–5 keywords). Use when your own search queries proved ineffective or lacking — it may surface URLs from earlier related searches without another live web_search call.
 - fetch_url: Fetch the content of a URL.
 
 ## Non-negotiable process

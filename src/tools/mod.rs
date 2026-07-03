@@ -1,6 +1,8 @@
+mod cached_searches;
 mod fetch;
 mod search;
 
+pub use cached_searches::{CachedSearchesOutput, CachedSearchesTool};
 pub use fetch::FetchUrlTool;
 pub use fetch::{FetchUrlArgs, FetchUrlOutput};
 pub use search::{
@@ -28,11 +30,12 @@ pub async fn build_toolset(
     let (inner, provider_label, searxng_session) =
         resolve_search_provider(config, searxng_verbose).await?;
 
+    let search_cache = Arc::new(SearchCache::open_at_config_dir(&config.config_dir())?);
+
     let search: Arc<dyn SearchProvider> = if config.search_cache.enabled {
-        let cache = Arc::new(SearchCache::open_at_config_dir(&config.config_dir())?);
         Arc::new(CachingSearchProvider::new(
             inner,
-            cache,
+            Arc::clone(&search_cache),
             config.search_cache.clone(),
             provider_label,
         ))
@@ -58,6 +61,7 @@ pub async fn build_toolset(
     Ok((
         ToolSet::builder()
             .static_tool(WebSearchTool::new(search, max_search_results))
+            .static_tool(CachedSearchesTool::new(search_cache))
             .static_tool(FetchUrlTool::new(
                 config.fetch_timeout,
                 config.fetch_max_bytes,
