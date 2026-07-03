@@ -5,7 +5,15 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tracing_subscriber::EnvFilter;
+
+/// Grace period granted to in-flight blocking work (e.g. tokio-managed
+/// `getaddrinfo` DNS lookups) when tearing the runtime down. Any blocking
+/// threads still running after this are detached rather than joined, so a
+/// stuck resolver can never hold the process open. The OS reaps the leaked
+/// threads when the process exits immediately afterwards.
+const RUNTIME_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, ValueEnum)]
 enum SearchProviderArg {
@@ -119,8 +127,31 @@ fn load_config(path: Option<&PathBuf>) -> deep_research::Result<Config> {
     }
 }
 
-#[tokio::main]
-async fn main() -> deep_research::Result<()> {
+fn main() -> deep_research::Result<()> {
+    // Build the runtime explicitly (rather than via `#[tokio::main]`) so we control
+    // teardown. The implicit drop of a multi-threaded runtime blocks until every
+    // blocking-pool thread finishes; reqwest performs DNS resolution (`getaddrinfo`)
+    // on that pool, and a request-level timeout cancels the *future* but not the
+    // underlying OS thread. A slow/unresponsive resolver could therefore stall exit
+    // for the full system resolver timeout (~60s). `shutdown_timeout` bounds that wait.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            deep_research::AgentError::Output(format!("failed to build async runtime: {e}"))
+        })?;
+
+    let result = runtime.block_on(async_main());
+
+    // All essential cleanup (SearXNG container teardown, terminal restore, output)
+    // has already run inside `block_on`. Cap how long we wait on any lingering
+    // blocking threads so a stuck DNS lookup can't freeze the exit.
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
+
+    result
+}
+
+async fn async_main() -> deep_research::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
