@@ -8,6 +8,8 @@ pub struct FileConfig {
     #[serde(default)]
     pub openai: OpenAiSection,
     #[serde(default)]
+    pub searxng: SearxngSection,
+    #[serde(default)]
     pub search: SearchSection,
     #[serde(default)]
     pub agent: AgentSection,
@@ -25,6 +27,18 @@ pub struct OpenAiSection {
     pub api_key: String,
     #[serde(default)]
     pub model: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearxngSection {
+    #[serde(default = "default_prefer_searxng")]
+    pub prefer_searxng: bool,
+    #[serde(default = "default_searxng_startup_timeout_secs")]
+    pub startup_timeout_secs: u64,
+    #[serde(default = "default_searxng_max_search_results")]
+    pub max_search_results: usize,
+    #[serde(default = "default_searxng_max_searches")]
+    pub max_searches: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +93,17 @@ impl Default for OpenAiSection {
     }
 }
 
+impl Default for SearxngSection {
+    fn default() -> Self {
+        Self {
+            prefer_searxng: default_prefer_searxng(),
+            startup_timeout_secs: default_searxng_startup_timeout_secs(),
+            max_search_results: default_searxng_max_search_results(),
+            max_searches: default_searxng_max_searches(),
+        }
+    }
+}
+
 impl Default for SearchSection {
     fn default() -> Self {
         Self {
@@ -129,6 +154,7 @@ impl Default for FileConfig {
     fn default() -> Self {
         Self {
             openai: OpenAiSection::default(),
+            searxng: SearxngSection::default(),
             search: SearchSection::default(),
             agent: AgentSection::default(),
             fetch: FetchSection::default(),
@@ -139,6 +165,22 @@ impl Default for FileConfig {
 
 fn default_openai_base_url() -> String {
     "http://localhost:1234/v1".to_string()
+}
+
+fn default_prefer_searxng() -> bool {
+    true
+}
+
+fn default_searxng_startup_timeout_secs() -> u64 {
+    30
+}
+
+fn default_searxng_max_search_results() -> usize {
+    10
+}
+
+fn default_searxng_max_searches() -> usize {
+    10
 }
 
 fn default_search_provider() -> String {
@@ -309,6 +351,8 @@ search:
             r#"
 openai:
   model: test-model
+searxng:
+  prefer_searxng: false
 search:
   provider: brave
 "#,

@@ -77,6 +77,7 @@ pub struct TuiOutcome {
 
 pub struct App {
     question: String,
+    search_provider: Option<String>,
     phase: Phase,
     status: String,
     activity_log: Vec<Line<'static>>,
@@ -101,6 +102,7 @@ impl App {
     pub fn new(question: String) -> Self {
         Self {
             question,
+            search_provider: None,
             phase: Phase::Running,
             status: "Starting research…".to_string(),
             activity_log: Vec::new(),
@@ -148,6 +150,9 @@ impl App {
                 self.status = format!("Searching: {query}");
                 self.pending_query = Some(query.clone());
                 self.push_activity(format!("Search: {query} (limit {limit})"));
+            }
+            ProgressEvent::SearchProvider { name } => {
+                self.search_provider = Some(name);
             }
             ProgressEvent::SearchFinished {
                 query,
@@ -630,7 +635,7 @@ fn panel_layout(frame_area: Rect) -> PanelLayout {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
+            Constraint::Length(4),
             Constraint::Min(5),
             Constraint::Length(2),
         ])
@@ -670,7 +675,7 @@ fn draw_ui(frame: &mut ratatui::Frame, app: &mut App, links: &mut Vec<OverlayLin
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
+            Constraint::Length(4),
             Constraint::Min(5),
             Constraint::Length(2),
         ])
@@ -680,7 +685,21 @@ fn draw_ui(frame: &mut ratatui::Frame, app: &mut App, links: &mut Vec<OverlayLin
         .borders(Borders::ALL)
         .title(" deep-research ")
         .title_style(Style::default().add_modifier(Modifier::BOLD));
-    let status = Paragraph::new(app.status.as_str()).block(status_block);
+    let provider_label = app
+        .search_provider
+        .as_deref()
+        .unwrap_or("connecting…");
+    let status = Paragraph::new(vec![
+        Line::from(vec![
+            Span::styled("Search: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                provider_label,
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(app.status.as_str()),
+    ])
+    .block(status_block);
     frame.render_widget(status, chunks[0]);
 
     let main_chunks = Layout::default()
@@ -828,18 +847,41 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
         .split(popup_layout[1])[1]
 }
 
+/// RAII guard that puts the terminal into raw/alternate-screen/mouse-capture mode on
+/// creation and unconditionally restores it on drop — including during panic unwinding or
+/// any early return — so the terminal is never left emitting mouse control codes.
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Self> {
+        crossterm::terminal::enable_raw_mode()?;
+        crossterm::execute!(
+            io::stdout(),
+            crossterm::terminal::EnterAlternateScreen,
+            crossterm::event::EnableMouseCapture
+        )?;
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = crossterm::execute!(
+            io::stdout(),
+            crossterm::event::DisableMouseCapture,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+}
+
 pub fn run(
     rx: Receiver<ProgressEvent>,
     question: String,
 ) -> io::Result<TuiOutcome> {
-    crossterm::terminal::enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    crossterm::execute!(
-        stdout,
-        crossterm::terminal::EnterAlternateScreen,
-        crossterm::event::EnableMouseCapture
-    )?;
-    let backend = CrosstermBackend::new(stdout);
+    let _guard = TerminalGuard::enter()?;
+    let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new(question);
@@ -897,14 +939,7 @@ pub fn run(
         Ok(())
     })();
 
-    crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(
-        terminal.backend_mut(),
-        crossterm::event::DisableMouseCapture,
-        crossterm::terminal::LeaveAlternateScreen
-    )?;
-    terminal.show_cursor()?;
-
+    // `_guard` restores the terminal on drop (here, on early return, or on panic).
     result?;
     Ok(TuiOutcome { saved_path })
 }

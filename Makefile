@@ -14,5 +14,8 @@ test: ## Run unit tests
 clean: ## Remove build artifacts
 	$(CARGO) clean
 
-run: ## Run with a question (usage: make run QUESTION="your question")
-	$(CARGO) run -- "$(QUESTION)"
+run: ## Run a query (usage: make run QUESTION="your question")
+	$(CARGO) run -- query "$(QUESTION)"
+
+search: ## Start standalone SearXNG (Esc or Ctrl+C to stop)
+	$(CARGO) run -- search

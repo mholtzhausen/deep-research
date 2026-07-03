@@ -3,9 +3,10 @@ pub mod cache;
 pub mod config;
 pub mod error;
 pub mod output;
+pub mod searxng;
 pub mod tools;
 pub mod tui;
 
 pub use agent::{build_agent, ProgressEvent, ProgressSink, ResearchAgent};
-pub use config::{Config, SearchProviderKind};
+pub use config::{search_provider_display_name, Config, SearchProviderKind};
 pub use error::{AgentError, Result};

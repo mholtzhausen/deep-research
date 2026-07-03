@@ -1,5 +1,6 @@
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use deep_research::{build_agent, Config, ProgressEvent, ProgressSink, SearchProviderKind};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
@@ -21,14 +22,44 @@ impl From<SearchProviderArg> for SearchProviderKind {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "deep-research", about = "Deep research agent with tool-call budgeting")]
-struct Args {
-    /// Research question to investigate
-    question: String,
+#[command(
+    name = "deep-research",
+    about = "Deep research agent with tool-call budgeting",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
 
+    /// Research question (shorthand for the `query` command)
+    question: Option<String>,
+
+    #[command(flatten)]
+    query_flags: QueryFlags,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run a deep-research query (default)
+    Query {
+        /// Research question to investigate
+        question: String,
+
+        #[command(flatten)]
+        flags: QueryFlags,
+    },
+    /// Start a local SearXNG instance and wait until Esc or Ctrl+C
+    Search {
+        #[command(flatten)]
+        flags: SearchFlags,
+    },
+}
+
+#[derive(Debug, Args, Default, Clone)]
+struct QueryFlags {
     /// Path to config file (default: ~/.config/deep-research/config.yml)
     #[arg(long)]
-    config: Option<std::path::PathBuf>,
+    config: Option<PathBuf>,
 
     /// Override openai.model from config
     #[arg(long)]
@@ -48,7 +79,22 @@ struct Args {
 
     /// Write the answer to this file (markdown). If the file exists, a timestamp is appended to the name.
     #[arg(long)]
-    output_file: Option<std::path::PathBuf>,
+    output_file: Option<PathBuf>,
+
+    /// Show SearXNG/Docker setup output on stderr
+    #[arg(long)]
+    verbose: bool,
+}
+
+#[derive(Debug, Args, Default, Clone)]
+struct SearchFlags {
+    /// Path to config file (default: ~/.config/deep-research/config.yml)
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    /// Show SearXNG/Docker setup output on stderr
+    #[arg(long)]
+    verbose: bool,
 }
 
 fn init_tracing(quiet: bool) {
@@ -63,36 +109,74 @@ fn init_tracing(quiet: bool) {
     }
 }
 
-#[tokio::main]
-async fn main() -> deep_research::Result<()> {
-    let args = Args::parse();
-    init_tracing(args.quiet);
-
-    let config = match args.config.as_deref() {
-        Some(path) => Config::load_from(path)?,
-        None => Config::load()?,
+fn load_config(path: Option<&PathBuf>) -> deep_research::Result<Config> {
+    match path {
+        Some(path) => Config::load_from(path),
+        None => Config::load(),
     }
-    .with_overrides(
-        args.model.clone(),
-        args.max_tool_calls,
-        args.search_provider.as_ref().map(|p| SearchProviderKind::from(p.clone())),
-    )?;
-
-    if args.quiet {
-        return run_quiet(&config, &args).await;
-    }
-
-    run_tui(&config, &args).await
 }
 
-async fn run_quiet(config: &Config, args: &Args) -> deep_research::Result<()> {
-    let mut agent = build_agent(config)?;
-    agent.set_verbose(false);
-    let answer = agent.run(&args.question).await?;
+#[tokio::main]
+async fn main() -> deep_research::Result<()> {
+    let cli = Cli::parse();
 
-    if let Some(path) = &args.output_file {
-        let written =
-            deep_research::output::write_markdown_output(path, &args.question, &answer)?;
+    match cli.command {
+        None => {
+            let question = cli.question.ok_or_else(|| {
+                deep_research::AgentError::Config(
+                    "missing research question; pass a question or use `deep-research query`"
+                        .into(),
+                )
+            })?;
+            run_query(question, cli.query_flags).await
+        }
+        Some(Command::Query { question, flags }) => run_query(question, flags).await,
+        Some(Command::Search { flags }) => run_search(flags).await,
+    }
+}
+
+async fn run_query(question: String, flags: QueryFlags) -> deep_research::Result<()> {
+    init_tracing(flags.quiet);
+
+    let config = load_config(flags.config.as_ref())?.with_overrides(
+        flags.model.clone(),
+        flags.max_tool_calls,
+        flags
+            .search_provider
+            .as_ref()
+            .map(|p| SearchProviderKind::from(p.clone())),
+    )?;
+
+    if flags.quiet {
+        return run_quiet(&config, &question, &flags).await;
+    }
+
+    run_tui(&config, &question, &flags).await
+}
+
+async fn run_search(flags: SearchFlags) -> deep_research::Result<()> {
+    init_tracing(true);
+
+    let config = load_config(flags.config.as_ref())?;
+    deep_research::searxng::run_standalone(
+        &config.config_dir(),
+        &config.searxng,
+        flags.verbose,
+    )
+    .await
+}
+
+async fn run_quiet(
+    config: &Config,
+    question: &str,
+    flags: &QueryFlags,
+) -> deep_research::Result<()> {
+    let (mut agent, _, _searxng) = build_agent(config, flags.verbose).await?;
+    agent.set_verbose(false);
+    let answer = agent.run(question).await?;
+
+    if let Some(path) = &flags.output_file {
+        let written = deep_research::output::write_markdown_output(path, question, &answer)?;
         eprintln!("Wrote answer to {}", written.display());
     }
 
@@ -100,38 +184,34 @@ async fn run_quiet(config: &Config, args: &Args) -> deep_research::Result<()> {
     Ok(())
 }
 
-async fn run_tui(config: &Config, args: &Args) -> deep_research::Result<()> {
+async fn run_tui(
+    config: &Config,
+    question: &str,
+    flags: &QueryFlags,
+) -> deep_research::Result<()> {
+    let (mut agent, search_provider, _searxng) = build_agent(config, flags.verbose).await?;
+
     let (tx, rx) = mpsc::channel();
-    let question = args.question.clone();
+    let question_owned = question.to_string();
 
-    let tui_handle = std::thread::spawn(move || deep_research::tui::run(rx, question));
-
-    let mut agent = build_agent(config)?;
+    let tui_handle = std::thread::spawn(move || deep_research::tui::run(rx, question_owned));
+    let _ = tx.send(ProgressEvent::SearchProvider {
+        name: deep_research::search_provider_display_name(search_provider).to_string(),
+    });
     agent.set_progress_sink(ProgressSink::Channel(tx.clone()));
 
-    let result = agent.run(&args.question).await;
+    let result = agent.run(question).await;
 
-    match result {
+    match &result {
         Ok(answer) => {
             let _ = tx.send(ProgressEvent::Complete {
                 answer: answer.clone(),
             });
-
-            if let Some(path) = &args.output_file {
-                let _ = deep_research::output::write_markdown_output(
-                    path,
-                    &args.question,
-                    &answer,
-                )?;
-            }
         }
         Err(e) => {
-            let message = e.to_string();
             let _ = tx.send(ProgressEvent::Error {
-                message: message.clone(),
+                message: e.to_string(),
             });
-            let _ = tui_handle.join();
-            return Err(e);
         }
     }
 
@@ -139,6 +219,14 @@ async fn run_tui(config: &Config, args: &Args) -> deep_research::Result<()> {
         .join()
         .map_err(|_| deep_research::AgentError::Output("TUI thread panicked".into()))?
         .map_err(|e| deep_research::AgentError::Output(format!("TUI error: {e}")))?;
+
+    let answer = result?;
+
+    if let Some(path) = &flags.output_file {
+        let written =
+            deep_research::output::write_markdown_output(path, question, &answer)?;
+        eprintln!("Wrote answer to {}", written.display());
+    }
 
     if let Some(path) = tui_outcome.saved_path {
         eprintln!("Saved answer to {}", path.display());

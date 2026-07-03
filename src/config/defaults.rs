@@ -6,6 +6,12 @@ openai:
   api_key: ""
   model: "" # required — set your model name
 
+searxng:
+  prefer_searxng: true
+  startup_timeout_secs: 30
+  max_search_results: 10
+  max_searches: 10
+
 search:
   provider: serp # brave | serp | serper
   brave_api_key: ""

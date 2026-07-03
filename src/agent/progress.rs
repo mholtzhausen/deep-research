@@ -16,6 +16,9 @@ pub enum ProgressEvent {
         query: String,
         limit: u64,
     },
+    SearchProvider {
+        name: String,
+    },
     SearchFinished {
         query: String,
         hits: Vec<SearchHit>,
@@ -304,6 +307,7 @@ impl Progress {
                 let _ = writeln!(io::stderr(), "Query: {query}");
                 let _ = writeln!(io::stderr(), "Limit: {limit}");
             }
+            ProgressEvent::SearchProvider { .. } => {}
             ProgressEvent::SearchFinished { .. } => self.emit_search_stderr_from_event(event),
             ProgressEvent::FetchStarted { url } => {
                 self.section("Reading");
