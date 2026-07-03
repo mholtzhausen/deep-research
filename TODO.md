@@ -1,10 +1,10 @@
 # List of Upcoming Features
 
 - [x] create a config folder in ~/.config/deep-research/config.yml, and add a default config file with default values. Move .env to the config file.
-- [ ] Cache Search Results (~/.config/deep-research/cache/search.db sqlite database)
-  - [ ] Set min cache timemout constant
-  - [ ] Set max cache timemout constant
-  - [ ] Dynamic Cache timeout based on search results
+- [x] Cache Search Results (~/.config/deep-research/cache/search.db sqlite database)
+  - [x] Set min cache timemout constant
+  - [x] Set max cache timemout constant
+  - [x] Dynamic Cache timeout based on search results
 - [ ] Outputs written to a file if --output-file is provided, in markdown format. If the file already exists, postfix a timestamp to the filename.
 - [ ] Display the answer in the terminal if unless --file-only is provided, and format + color markdown output, unless --raw is provided, then just print the raw text.
 - [ ] Cache Site Content (~/.config/deep-research/cache/content.db sqlite database)

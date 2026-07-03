@@ -18,4 +18,10 @@ agent:
 fetch:
   timeout_secs: 30
   max_bytes: 2000000
+
+cache:
+  search:
+    enabled: true
+    min_ttl_secs: 900
+    max_ttl_secs: 86400
 "#;

@@ -8,6 +8,7 @@ A Rust deep-research agent with explicit `max_tool_calls` budgeting, built on [r
 - Soft warning at ~20% budget remaining, forced synthesis at 100%
 - Concurrent tool execution with upfront budget reservation
 - `web_search` via Brave or Serper
+- SQLite-backed search result cache (`~/.config/deep-research/cache/search.db`)
 - `fetch_url` with HTML-to-text extraction
 
 ## Setup
@@ -36,6 +37,11 @@ cp config.example.yml ~/.config/deep-research/config.yml
 | `agent.max_tool_calls` | Hard tool-call budget | `20` |
 | `fetch.timeout_secs` | Per-fetch timeout | `30` |
 | `fetch.max_bytes` | Max fetch body size | `2000000` |
+| `cache.search.enabled` | Cache web search results | `true` |
+| `cache.search.min_ttl_secs` | Minimum search cache TTL (seconds) | `900` (15 min) |
+| `cache.search.max_ttl_secs` | Maximum search cache TTL (seconds) | `86400` (24 h) |
+
+Search cache TTL is computed per query from result coverage and freshness keywords, then clamped between min and max. Cache files live under `{config_dir}/cache/search.db` (alongside `config.yml`).
 
 Use `--config /path/to/config.yml` to load a non-default config file.
 
@@ -74,7 +80,8 @@ Budget is reserved in the loop driver before concurrent tool dispatch — not vi
 ## Tests
 
 ```bash
-cargo test
+make test
+# or: cargo test
 ```
 
 Unit tests cover budget math, HTML extraction, search response parsing, and loop transitions with a mock completion model. No live API calls in CI.

@@ -14,6 +14,14 @@ pub enum SearchProviderKind {
 }
 
 impl SearchProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Brave => "brave",
+            Self::Serp => "serp",
+            Self::Serper => "serper",
+        }
+    }
+
     pub fn parse(value: &str) -> Result<Self> {
         match value.to_ascii_lowercase().as_str() {
             "brave" => Ok(Self::Brave),
@@ -38,6 +46,7 @@ pub struct Config {
     pub max_tool_calls: usize,
     pub fetch_timeout: Duration,
     pub fetch_max_bytes: usize,
+    pub search_cache: crate::cache::SearchCacheConfig,
     pub config_path: std::path::PathBuf,
 }
 
@@ -110,6 +119,8 @@ impl Config {
             )));
         }
 
+        let search_cache = validate_search_cache(&file.cache.search, &config_path)?;
+
         Ok(Self {
             openai_base_url: file.openai.base_url,
             openai_api_key: file.openai.api_key,
@@ -121,6 +132,7 @@ impl Config {
             max_tool_calls: file.agent.max_tool_calls,
             fetch_timeout: Duration::from_secs(file.fetch.timeout_secs),
             fetch_max_bytes: file.fetch.max_bytes,
+            search_cache,
             config_path,
         })
     }
@@ -182,6 +194,31 @@ fn non_empty_option(value: &str) -> Option<String> {
     }
 }
 
+fn validate_search_cache(
+    cache: &file::SearchCacheSection,
+    config_path: &Path,
+) -> Result<crate::cache::SearchCacheConfig> {
+    if cache.min_ttl_secs == 0 {
+        return Err(AgentError::Config(format!(
+            "`cache.search.min_ttl_secs` must be greater than zero in `{}`",
+            config_path.display()
+        )));
+    }
+
+    if cache.max_ttl_secs < cache.min_ttl_secs {
+        return Err(AgentError::Config(format!(
+            "`cache.search.max_ttl_secs` must be >= `cache.search.min_ttl_secs` in `{}`",
+            config_path.display()
+        )));
+    }
+
+    Ok(crate::cache::SearchCacheConfig {
+        enabled: cache.enabled,
+        min_ttl: Duration::from_secs(cache.min_ttl_secs),
+        max_ttl: Duration::from_secs(cache.max_ttl_secs),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +275,29 @@ agent:
         assert_eq!(config.openai_model, "cli-model");
         assert_eq!(config.max_tool_calls, 10);
         assert_eq!(config.search_provider, SearchProviderKind::Serper);
+    }
+
+    #[test]
+    fn rejects_invalid_search_cache_ttl() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.yml");
+        std::fs::write(
+            &path,
+            r#"
+openai:
+  model: test-model
+search:
+  provider: serp
+  serp_api_key: key
+cache:
+  search:
+    min_ttl_secs: 3600
+    max_ttl_secs: 60
+"#,
+        )
+        .unwrap();
+
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("max_ttl_secs"));
     }
 }

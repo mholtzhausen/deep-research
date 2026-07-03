@@ -13,6 +13,8 @@ pub struct FileConfig {
     pub agent: AgentSection,
     #[serde(default)]
     pub fetch: FetchSection,
+    #[serde(default)]
+    pub cache: CacheSection,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +51,22 @@ pub struct FetchSection {
     pub timeout_secs: u64,
     #[serde(default = "default_fetch_max_bytes")]
     pub max_bytes: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CacheSection {
+    #[serde(default)]
+    pub search: SearchCacheSection,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchCacheSection {
+    #[serde(default = "default_search_cache_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_search_cache_min_ttl_secs")]
+    pub min_ttl_secs: u64,
+    #[serde(default = "default_search_cache_max_ttl_secs")]
+    pub max_ttl_secs: u64,
 }
 
 impl Default for OpenAiSection {
@@ -89,6 +107,24 @@ impl Default for FetchSection {
     }
 }
 
+impl Default for SearchCacheSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_search_cache_enabled(),
+            min_ttl_secs: default_search_cache_min_ttl_secs(),
+            max_ttl_secs: default_search_cache_max_ttl_secs(),
+        }
+    }
+}
+
+impl Default for CacheSection {
+    fn default() -> Self {
+        Self {
+            search: SearchCacheSection::default(),
+        }
+    }
+}
+
 impl Default for FileConfig {
     fn default() -> Self {
         Self {
@@ -96,6 +132,7 @@ impl Default for FileConfig {
             search: SearchSection::default(),
             agent: AgentSection::default(),
             fetch: FetchSection::default(),
+            cache: CacheSection::default(),
         }
     }
 }
@@ -118,6 +155,18 @@ fn default_fetch_timeout_secs() -> u64 {
 
 fn default_fetch_max_bytes() -> usize {
     2_000_000
+}
+
+fn default_search_cache_enabled() -> bool {
+    true
+}
+
+fn default_search_cache_min_ttl_secs() -> u64 {
+    900
+}
+
+fn default_search_cache_max_ttl_secs() -> u64 {
+    86_400
 }
 
 pub fn default_config_path() -> Result<PathBuf> {

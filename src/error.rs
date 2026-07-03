@@ -17,6 +17,9 @@ pub enum AgentError {
     #[error("fetch error: {0}")]
     Fetch(String),
 
+    #[error("cache error: {0}")]
+    Cache(String),
+
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
 
