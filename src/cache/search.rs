@@ -1,6 +1,6 @@
 use crate::cache::{ensure_cache_dir, set_private_file_permissions};
 use crate::error::{AgentError, Result};
-use crate::tools::{SearchHit, SearchProvider};
+use crate::tools::{SearchHit, SearchProvider, SearchResponse};
 use async_trait::async_trait;
 use rusqlite::{params, Connection};
 use std::path::Path;
@@ -142,7 +142,8 @@ impl SearchCache {
         Self::open(&db_path)
     }
 
-    pub fn get(&self, key: &str) -> Option<Vec<SearchHit>> {
+    /// Returns hits and the entry expiry as a Unix timestamp (seconds).
+    pub fn get(&self, key: &str) -> Option<(Vec<SearchHit>, u64)> {
         let now = unix_now_secs();
         let conn = match self.conn.lock() {
             Ok(conn) => conn,
@@ -167,8 +168,10 @@ impl SearchCache {
                     return None;
                 }
 
+                let expires_at = cached_at.saturating_add(ttl_secs);
+
                 match serde_json::from_str(&hits_json) {
-                    Ok(hits) => Some(hits),
+                    Ok(hits) => Some((hits, expires_at)),
                     Err(e) => {
                         tracing::warn!("search cache: corrupt entry for `{key}`: {e}");
                         let _ = conn.execute(
@@ -266,25 +269,42 @@ impl CachingSearchProvider {
 
 #[async_trait]
 impl SearchProvider for CachingSearchProvider {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse> {
         let key = cache_key(&self.provider, query, limit);
 
-        if let Some(hits) = self.cache.get(&key) {
+        if let Some((hits, expires_at)) = self.cache.get(&key) {
             tracing::debug!(query = %query, "search cache hit");
-            return Ok(hits);
+            return Ok(SearchResponse {
+                hits,
+                cached_until: Some(expires_at),
+            });
         }
 
-        let hits = self.inner.search(query, limit).await?;
+        let response = self.inner.search(query, limit).await?;
         let ttl = compute_search_ttl(
             query,
-            &hits,
+            &response.hits,
             limit,
             self.config.min_ttl,
             self.config.max_ttl,
         );
-        self.cache.put(&key, &self.provider, query, limit, &hits, ttl);
-        Ok(hits)
+        self.cache.put(
+            &key,
+            &self.provider,
+            query,
+            limit,
+            &response.hits,
+            ttl,
+        );
+        Ok(response)
     }
+}
+
+/// Formats a Unix expiry timestamp as an ISO-8601 UTC date-time for display.
+pub fn format_cached_until(expires_at_unix: u64) -> String {
+    chrono::DateTime::from_timestamp(expires_at_unix as i64, 0)
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 #[cfg(test)]
@@ -359,7 +379,7 @@ mod tests {
         let ttl = Duration::from_secs(3600);
 
         cache.put(&key, "serp", "rust async", 5, &hits, ttl);
-        let cached = cache.get(&key).expect("expected cache hit");
+        let (cached, _) = cache.get(&key).expect("expected cache hit");
         assert_eq!(cached, hits);
     }
 
@@ -402,9 +422,12 @@ mod tests {
 
     #[async_trait]
     impl SearchProvider for CountingSearch {
-        async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<SearchHit>> {
+        async fn search(&self, _query: &str, _limit: usize) -> Result<crate::tools::SearchResponse> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.hits.clone())
+            Ok(crate::tools::SearchResponse {
+                hits: self.hits.clone(),
+                cached_until: None,
+            })
         }
     }
 
@@ -430,7 +453,9 @@ mod tests {
         let first = provider.search("rust async", 5).await.unwrap();
         let second = provider.search("rust async", 5).await.unwrap();
 
-        assert_eq!(first, second);
+        assert_eq!(first.hits, second.hits);
+        assert!(first.cached_until.is_none());
+        assert!(second.cached_until.is_some());
         assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
     }
 }

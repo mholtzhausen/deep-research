@@ -1,8 +1,8 @@
 mod search;
 
 pub use search::{
-    compute_search_ttl, CachingSearchProvider, SearchCache, SearchCacheConfig,
-    SEARCH_CACHE_MAX_TTL_SECS, SEARCH_CACHE_MIN_TTL_SECS,
+    compute_search_ttl, format_cached_until, CachingSearchProvider, SearchCache,
+    SearchCacheConfig, SEARCH_CACHE_MAX_TTL_SECS, SEARCH_CACHE_MIN_TTL_SECS,
 };
 
 use crate::error::{AgentError, Result};

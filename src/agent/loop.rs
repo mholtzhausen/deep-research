@@ -430,12 +430,15 @@ mod tests {
             &self,
             _query: &str,
             _limit: usize,
-        ) -> crate::Result<Vec<crate::tools::SearchHit>> {
-            Ok(vec![crate::tools::SearchHit {
-                title: "Stub".into(),
-                url: "https://example.com".into(),
-                snippet: "stub result".into(),
-            }])
+        ) -> crate::Result<crate::tools::SearchResponse> {
+            Ok(crate::tools::SearchResponse {
+                hits: vec![crate::tools::SearchHit {
+                    title: "Stub".into(),
+                    url: "https://example.com".into(),
+                    snippet: "stub result".into(),
+                }],
+                cached_until: None,
+            })
         }
     }
 }

@@ -3,7 +3,7 @@ mod search;
 
 pub use fetch::FetchUrlTool;
 pub use fetch::{FetchUrlArgs, FetchUrlOutput};
-pub use search::{BraveSearch, SearchHit, SearchProvider, SerpApiSearch, SerperSearch, WebSearchTool};
+pub use search::{BraveSearch, SearchHit, SearchProvider, SearchResponse, SerpApiSearch, SerperSearch, WebSearchOutput, WebSearchTool};
 
 use crate::cache::{CachingSearchProvider, SearchCache};
 use crate::config::Config;

@@ -144,6 +144,8 @@ pub struct FetchUrlArgs {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct FetchUrlOutput {
     pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_until: Option<String>,
 }
 
 impl Tool for FetchUrlTool {
@@ -178,7 +180,10 @@ impl Tool for FetchUrlTool {
             .await
             .map_err(|e| FetchUrlToolError(e.to_string()))?;
 
-        Ok(FetchUrlOutput { content })
+        Ok(FetchUrlOutput {
+            content,
+            cached_until: None,
+        })
     }
 }
 

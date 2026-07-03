@@ -1,3 +1,4 @@
+use crate::tools::{FetchUrlOutput, SearchHit, WebSearchOutput};
 use rig::message::ToolCall;
 use std::io::{self, Write};
 
@@ -99,7 +100,24 @@ impl Progress {
 
         match name {
             WEB_SEARCH_TOOL => {
-                if let Ok(hits) = serde_json::from_str::<Vec<crate::tools::SearchHit>>(output) {
+                if let Ok(output) = serde_json::from_str::<WebSearchOutput>(output) {
+                    if let Some(until) = &output.cached_until {
+                        let _ = writeln!(io::stderr(), "[cached until {until}]");
+                    }
+                    let hits = output.results;
+                    let _ = writeln!(io::stderr(), "Results: {} hit(s)", hits.len());
+                    for hit in hits {
+                        let title = if hit.title.is_empty() {
+                            hit.url.as_str()
+                        } else {
+                            hit.title.as_str()
+                        };
+                        let _ = writeln!(io::stderr(), "  - {title}");
+                        if !hit.title.is_empty() && !hit.url.is_empty() {
+                            let _ = writeln!(io::stderr(), "    {url}", url = hit.url);
+                        }
+                    }
+                } else if let Ok(hits) = serde_json::from_str::<Vec<SearchHit>>(output) {
                     let _ = writeln!(io::stderr(), "Results: {} hit(s)", hits.len());
                     for hit in hits {
                         let title = if hit.title.is_empty() {
@@ -127,16 +145,24 @@ impl Progress {
                 if output.starts_with("tool error:") {
                     let _ = writeln!(io::stderr(), "Failed: {}", output.trim_start_matches("tool error: ").trim());
                 } else {
-                    let (chars, format) = serde_json::from_str::<crate::tools::FetchUrlOutput>(output)
+                    let (chars, format, cached_until) =
+                        serde_json::from_str::<FetchUrlOutput>(output)
                         .map(|parsed| {
                             let format = if parsed.content.contains("Format: PDF\n") {
                                 "PDF"
                             } else {
                                 "HTML"
                             };
-                            (parsed.content.chars().count(), format)
+                            (
+                                parsed.content.chars().count(),
+                                format,
+                                parsed.cached_until,
+                            )
                         })
-                        .unwrap_or_else(|_| (output.chars().count(), "unknown"));
+                        .unwrap_or_else(|_| (output.chars().count(), "unknown", None));
+                    if let Some(until) = cached_until {
+                        let _ = writeln!(io::stderr(), "[cached until {until}]");
+                    }
                     let _ = writeln!(io::stderr(), "Read: {chars} character(s) ({format})");
                 }
                 let _ = writeln!(io::stderr());

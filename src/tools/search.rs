@@ -11,9 +11,16 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResponse {
+    pub hits: Vec<SearchHit>,
+    /// Unix timestamp (seconds) when a cached entry expires, if served from cache.
+    pub cached_until: Option<u64>,
+}
+
 #[async_trait]
 pub trait SearchProvider: Send + Sync {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>>;
+    async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse>;
 }
 
 pub struct BraveSearch {
@@ -49,7 +56,7 @@ struct BraveResult {
 
 #[async_trait]
 impl SearchProvider for BraveSearch {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse> {
         let response = self
             .client
             .get("https://api.search.brave.com/res/v1/web/search")
@@ -77,7 +84,10 @@ impl SearchProvider for BraveSearch {
             .filter(|hit| !hit.url.is_empty())
             .collect();
 
-        Ok(hits)
+        Ok(SearchResponse {
+            hits,
+            cached_until: None,
+        })
     }
 }
 
@@ -110,7 +120,7 @@ struct SerpApiResult {
 
 #[async_trait]
 impl SearchProvider for SerpApiSearch {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse> {
         let response = self
             .client
             .get("https://serpapi.com/search.json")
@@ -144,7 +154,10 @@ impl SearchProvider for SerpApiSearch {
             .filter(|hit| !hit.url.is_empty())
             .collect();
 
-        Ok(hits)
+        Ok(SearchResponse {
+            hits,
+            cached_until: None,
+        })
     }
 }
 
@@ -163,7 +176,7 @@ impl SerperSearch {
 
 #[async_trait]
 impl SearchProvider for SerperSearch {
-    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+    async fn search(&self, query: &str, limit: usize) -> Result<SearchResponse> {
         let search_query = serper_sdk::SearchQuery::new(query.to_string())
             .map_err(|e| AgentError::Search(e.to_string()))?;
 
@@ -185,7 +198,10 @@ impl SearchProvider for SerperSearch {
             .filter(|hit| !hit.url.is_empty())
             .collect();
 
-        Ok(hits)
+        Ok(SearchResponse {
+            hits,
+            cached_until: None,
+        })
     }
 }
 
@@ -215,12 +231,19 @@ pub struct WebSearchArgs {
     pub limit: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebSearchOutput {
+    pub results: Vec<SearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_until: Option<String>,
+}
+
 impl Tool for WebSearchTool {
     const NAME: &'static str = "web_search";
 
     type Error = WebSearchToolError;
     type Args = WebSearchArgs;
-    type Output = Vec<SearchHit>;
+    type Output = WebSearchOutput;
 
     async fn definition(&self, _prompt: String) -> ToolDefinition {
         ToolDefinition {
@@ -247,10 +270,20 @@ impl Tool for WebSearchTool {
 
     async fn call(&self, args: Self::Args) -> std::result::Result<Self::Output, Self::Error> {
         let limit = args.limit.clamp(1, 10);
-        self.provider
+        let response = self
+            .provider
             .search(&args.query, limit)
             .await
-            .map_err(|e| WebSearchToolError(e.to_string()))
+            .map_err(|e| WebSearchToolError(e.to_string()))?;
+
+        let cached_until = response
+            .cached_until
+            .map(crate::cache::format_cached_until);
+
+        Ok(WebSearchOutput {
+            results: response.hits,
+            cached_until,
+        })
     }
 }
 
