@@ -1,138 +1,82 @@
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui_core::style::{Color as CoreColor, Style as CoreStyle};
+use tui_markdown::{from_str_with_options, Options, StyleSheet};
 
-pub fn markdown_to_lines(markdown: &str) -> Vec<Line<'static>> {
-    let parser = Parser::new_ext(markdown, Options::empty());
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut current_spans: Vec<Span<'static>> = Vec::new();
-    let mut list_depth: usize = 0;
-    let mut in_code_block = false;
+/// Theme aligned with the rest of the deep-research TUI.
+#[derive(Clone, Copy, Debug, Default)]
+struct TuiStyleSheet;
 
-    let push_line = |lines: &mut Vec<Line<'static>>, spans: &mut Vec<Span<'static>>| {
-        if spans.is_empty() {
-            lines.push(Line::from(""));
-        } else {
-            lines.push(Line::from(std::mem::take(spans)));
-        }
-    };
-
-    for event in parser {
-        match event {
-            Event::Start(Tag::Heading { level, .. }) => {
-                push_line(&mut lines, &mut current_spans);
-                let style = match level {
-                    HeadingLevel::H1 => Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                    HeadingLevel::H2 => Style::default()
-                        .fg(Color::Blue)
-                        .add_modifier(Modifier::BOLD),
-                    _ => Style::default().add_modifier(Modifier::BOLD),
-                };
-                current_spans.push(Span::styled(
-                    format!("{} ", heading_prefix(level)),
-                    style,
-                ));
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                push_line(&mut lines, &mut current_spans);
-            }
-            Event::Start(Tag::Paragraph) if !in_code_block => {}
-            Event::End(TagEnd::Paragraph) if !in_code_block => {
-                push_line(&mut lines, &mut current_spans);
-            }
-            Event::Start(Tag::List(_)) => {
-                list_depth += 1;
-            }
-            Event::End(TagEnd::List(_)) => {
-                list_depth = list_depth.saturating_sub(1);
-            }
-            Event::Start(Tag::Item) => {
-                let indent = "  ".repeat(list_depth.saturating_sub(1));
-                current_spans.push(Span::raw(format!("{indent}• ")));
-            }
-            Event::End(TagEnd::Item) => {
-                push_line(&mut lines, &mut current_spans);
-            }
-            Event::Start(Tag::CodeBlock(_)) => {
-                in_code_block = true;
-                push_line(&mut lines, &mut current_spans);
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-                push_line(&mut lines, &mut current_spans);
-            }
-            Event::Code(code) => {
-                current_spans.push(Span::styled(
-                    code.to_string(),
-                    Style::default().fg(Color::Yellow),
-                ));
-            }
-            Event::Start(Tag::Strong) => {
-                current_spans.push(Span::styled(
-                    String::new(),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ));
-            }
-            Event::End(TagEnd::Strong) => {}
-            Event::Start(Tag::Emphasis) => {
-                current_spans.push(Span::styled(
-                    String::new(),
-                    Style::default().add_modifier(Modifier::ITALIC),
-                ));
-            }
-            Event::End(TagEnd::Emphasis) => {}
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                current_spans.push(Span::styled(
-                    String::new(),
-                    Style::default().fg(Color::LightBlue),
-                ));
-                let _ = dest_url;
-            }
-            Event::End(TagEnd::Link) => {}
-            Event::SoftBreak | Event::HardBreak => {
-                push_line(&mut lines, &mut current_spans);
-            }
-            Event::Text(text) => {
-                let style = if in_code_block {
-                    Style::default().fg(Color::DarkGray)
-                } else {
-                    Style::default()
-                };
-                current_spans.push(Span::styled(text.to_string(), style));
-            }
-            Event::Rule => {
-                push_line(&mut lines, &mut current_spans);
-                lines.push(Line::from(Span::styled(
-                    "─".repeat(40),
-                    Style::default().fg(Color::DarkGray),
-                )));
-            }
-            _ => {}
+impl StyleSheet for TuiStyleSheet {
+    fn heading(&self, level: u8) -> CoreStyle {
+        match level {
+            1 => CoreStyle::new().fg(CoreColor::Cyan).bold(),
+            2 => CoreStyle::new().fg(CoreColor::Blue).bold(),
+            3 => CoreStyle::new().bold(),
+            _ => CoreStyle::new().fg(CoreColor::DarkGray).bold(),
         }
     }
 
-    if !current_spans.is_empty() {
-        push_line(&mut lines, &mut current_spans);
+    fn code(&self) -> CoreStyle {
+        CoreStyle::new().fg(CoreColor::Yellow)
     }
 
-    if lines.is_empty() {
-        lines.push(Line::from(""));
+    fn link(&self) -> CoreStyle {
+        CoreStyle::new().fg(CoreColor::LightBlue).underlined()
     }
 
-    lines
+    fn blockquote(&self) -> CoreStyle {
+        CoreStyle::new().fg(CoreColor::DarkGray).italic()
+    }
+
+    fn heading_meta(&self) -> CoreStyle {
+        CoreStyle::new().fg(CoreColor::DarkGray).dim()
+    }
+
+    fn metadata_block(&self) -> CoreStyle {
+        CoreStyle::new().fg(CoreColor::DarkGray)
+    }
 }
 
-fn heading_prefix(level: HeadingLevel) -> &'static str {
-    match level {
-        HeadingLevel::H1 => "#",
-        HeadingLevel::H2 => "##",
-        HeadingLevel::H3 => "###",
-        HeadingLevel::H4 => "####",
-        HeadingLevel::H5 => "#####",
-        HeadingLevel::H6 => "######",
+fn convert_color(color: CoreColor) -> Color {
+    format!("{color:?}")
+        .parse()
+        .unwrap_or(Color::Reset)
+}
+
+fn convert_style(style: CoreStyle) -> Style {
+    let mut out = Style::default();
+    if let Some(fg) = style.fg {
+        out = out.fg(convert_color(fg));
     }
+    if let Some(bg) = style.bg {
+        out = out.bg(convert_color(bg));
+    }
+    if let Some(bits) = Modifier::from_bits(style.add_modifier.bits()) {
+        out = out.add_modifier(bits);
+    }
+    if let Some(bits) = Modifier::from_bits(style.sub_modifier.bits()) {
+        out = out.remove_modifier(bits);
+    }
+    out
+}
+
+pub fn markdown_to_lines(markdown: &str) -> Vec<Line<'static>> {
+    let options = Options::new(TuiStyleSheet);
+    let text = from_str_with_options(markdown, &options);
+    text.lines
+        .into_iter()
+        .map(|line| {
+            Line::from(
+                line.spans
+                    .into_iter()
+                    .map(|span| {
+                        Span::styled(span.content.into_owned(), convert_style(span.style))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -147,7 +91,24 @@ mod tests {
             .iter()
             .flat_map(|l| l.spans.iter().map(|s| s.content.clone()))
             .collect();
-        assert!(joined.contains("Title") || joined.contains("#"));
+        assert!(joined.contains("Title"));
         assert!(joined.contains("bold"));
+        let has_bold = lines.iter().any(|line| {
+            line.spans.iter().any(|span| {
+                span.content.contains("bold") && span.style.add_modifier.contains(Modifier::BOLD)
+            })
+        });
+        assert!(has_bold, "expected bold styling on 'bold'");
+    }
+
+    #[test]
+    fn renders_list_items() {
+        let lines = markdown_to_lines("- one\n- two");
+        let joined: String = lines
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.clone()))
+            .collect();
+        assert!(joined.contains("one"));
+        assert!(joined.contains("two"));
     }
 }

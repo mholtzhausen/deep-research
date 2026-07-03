@@ -642,27 +642,149 @@ fn wrap_lines(lines: &[Line<'static>], width: u16) -> Vec<Line<'static>> {
     let mut wrapped = Vec::new();
 
     for line in lines {
-        let style = line
-            .spans
-            .first()
-            .map(|span| span.style)
-            .unwrap_or_default();
-        let plain: String = line
-            .spans
-            .iter()
-            .map(|span| span.content.as_ref())
-            .collect();
+        wrapped.extend(wrap_line_styled(line, width));
+    }
 
-        if plain.is_empty() {
-            wrapped.push(Line::from(""));
+    wrapped
+}
+
+#[derive(Clone)]
+struct StyledWord {
+    text: String,
+    style: Style,
+}
+
+fn words_from_line(line: &Line<'static>) -> Vec<StyledWord> {
+    let mut words = Vec::new();
+    for span in &line.spans {
+        for word in span.content.split_whitespace() {
+            words.push(StyledWord {
+                text: word.to_string(),
+                style: span.style,
+            });
+        }
+    }
+    words
+}
+
+fn char_count(text: &str) -> usize {
+    text.chars().count()
+}
+
+fn split_at_chars(text: &str, max_chars: usize) -> (&str, &str) {
+    if max_chars == 0 {
+        return ("", text);
+    }
+    if char_count(text) <= max_chars {
+        return (text, "");
+    }
+    let byte_idx = text
+        .char_indices()
+        .nth(max_chars)
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    (&text[..byte_idx], &text[byte_idx..])
+}
+
+fn push_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let len = char_count(text);
+    if let Some(last) = spans.last_mut() {
+        if last.style == style {
+            let merged = format!("{}{}", last.content, text);
+            last.content = merged.into();
+            return len;
+        }
+    }
+    spans.push(Span::styled(text.to_string(), style));
+    len
+}
+
+fn flush_wrapped_line(
+    spans: &mut Vec<Span<'static>>,
+    len: &mut usize,
+    out: &mut Vec<Line<'static>>,
+) {
+    if spans.is_empty() {
+        return;
+    }
+    out.push(Line::from(std::mem::take(spans)));
+    *len = 0;
+}
+
+fn append_chunk_to_line(
+    text: &str,
+    style: Style,
+    width: usize,
+    spans: &mut Vec<Span<'static>>,
+    len: &mut usize,
+    out: &mut Vec<Line<'static>>,
+) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let available = width.saturating_sub(*len);
+        if available == 0 {
+            flush_wrapped_line(spans, len, out);
             continue;
         }
 
-        for chunk in textwrap::wrap(&plain, width) {
-            wrapped.push(Line::from(Span::styled(chunk.to_string(), style)));
+        let (chunk, remainder) = split_at_chars(rest, available);
+        *len += push_span(spans, chunk, style);
+        rest = remainder;
+        if !rest.is_empty() {
+            flush_wrapped_line(spans, len, out);
         }
     }
+}
 
+/// Word-wrap a styled line while preserving per-span ratatui styles.
+fn wrap_line_styled(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let words = words_from_line(line);
+    if words.is_empty() {
+        return vec![Line::from("")];
+    }
+
+    let mut wrapped = Vec::new();
+    let mut current_spans: Vec<Span<'static>> = Vec::new();
+    let mut current_len = 0usize;
+
+    for word in words {
+        let word_len = char_count(&word.text);
+
+        if current_len > 0 {
+            if current_len + 1 + word_len > width {
+                flush_wrapped_line(&mut current_spans, &mut current_len, &mut wrapped);
+            } else {
+                let space_style = current_spans
+                    .last()
+                    .map(|span| span.style)
+                    .unwrap_or_default();
+                current_len += push_span(&mut current_spans, " ", space_style);
+            }
+        }
+
+        if word_len > width {
+            flush_wrapped_line(&mut current_spans, &mut current_len, &mut wrapped);
+            append_chunk_to_line(
+                &word.text,
+                word.style,
+                width,
+                &mut current_spans,
+                &mut current_len,
+                &mut wrapped,
+            );
+            continue;
+        }
+
+        if current_len + word_len > width {
+            flush_wrapped_line(&mut current_spans, &mut current_len, &mut wrapped);
+        }
+        current_len += push_span(&mut current_spans, &word.text, word.style);
+    }
+
+    flush_wrapped_line(&mut current_spans, &mut current_len, &mut wrapped);
     wrapped
 }
 
@@ -1084,5 +1206,21 @@ mod tests {
         let lines = vec![Line::from("a".repeat(80))];
         let wrapped = wrap_lines(&lines, 20);
         assert!(wrapped.len() >= 4);
+    }
+
+    #[test]
+    fn wrap_lines_preserves_inline_styles() {
+        let line = Line::from(vec![
+            Span::raw("plain "),
+            Span::styled("bold".to_string(), Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw(" tail"),
+        ]);
+        let wrapped = wrap_lines(&[line], 12);
+        let has_bold = wrapped.iter().any(|row| {
+            row.spans.iter().any(|span| {
+                span.content.contains("bold") && span.style.add_modifier.contains(Modifier::BOLD)
+            })
+        });
+        assert!(has_bold, "bold span style should survive wrapping");
     }
 }

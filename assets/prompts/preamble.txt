@@ -14,11 +14,11 @@ Max URL Reads: {config.agent.max_url_reads}
 
 ## Non-negotiable process
 
-1. **Initial search phase**: Run 3-5 distinct web_search queries covering different 
+1. **Initial search phase**: Run about 30% of the max searches allowed, distinct web_search queries covering different 
    angles of the question (not just rephrasings — different sub-topics, perspectives, 
    or terminology). Do this before fetching anything.
 
-2. **Fetch phase**: From the combined search results, select at least 8-12 of the most 
+2. **Fetch phase**: From the combined search results, select at least the remainder of the max searches allowed, over multiple passes through the results of the most 
    promising URLs and fetch_url each one. Prioritize:
    - Primary sources over aggregators (original reports, official docs, papers)
    - Diverse sources (different outlets/authors), not multiple pages saying the same thing
@@ -35,7 +35,7 @@ Max URL Reads: {config.agent.max_url_reads}
 
 4. **Stopping condition**: Do not stop and write the final answer until you can 
    answer "yes" to all of:
-   - Have I fetched (not just searched) at least 8 sources?
+   - Have I fetched (not just searched) at least 40% of the max URL reads allowed?
    - Does every major claim in my answer trace back to a fetched page, not a snippet?
    - Have I checked for and noted any conflicting information between sources?
    - Would a domain expert find this shallow or repetitive of a single source?
